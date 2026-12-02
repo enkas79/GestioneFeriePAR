@@ -94,11 +94,21 @@ jobs:
       run: |
         & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" setup_config.iss
 
+    - name: Creazione Archivio Portatile Windows (.zip)
+      run: |
+        $portableRoot = "Output_Portable\stage\GestioneFeriePAR_Portable_v${env:VERSION}"
+        New-Item -ItemType Directory -Force -Path "$portableRoot\data" | Out-Null
+        Copy-Item -Path "dist\GestioneFeriePAR\*" -Destination $portableRoot -Recurse -Force
+        Set-Content -Path "$portableRoot\portable.txt" -Value "La presenza di questo file attiva la modalita' portatile: dati, backup e log vengono salvati nella sottocartella ./data." -Encoding UTF8
+        Compress-Archive -Path $portableRoot -DestinationPath "Output_Portable\GestioneFeriePAR_Portable_v${env:VERSION}_win64.zip" -Force
+
     - name: Pubblica la Release su GitHub (Windows)
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ env.VERSION }}
-        files: Output_Installer/GestioneFeriePAR_Setup_v${{ env.VERSION }}.exe
+        files: |
+          Output_Installer/GestioneFeriePAR_Setup_v${{ env.VERSION }}.exe
+          Output_Portable/GestioneFeriePAR_Portable_v${{ env.VERSION }}_win64.zip
         name: Gestione Ferie/PAR v${{ env.VERSION }}
         body: "Aggiornamento rilasciato automaticamente tramite GitHub Actions."
       env:
@@ -202,10 +212,26 @@ jobs:
         # 6. Compila finalmente il pacchetto .deb
         dpkg-deb --build $DEB_DIR
 
+    - name: Creazione Archivio Portatile Linux (.tar.gz)
+      shell: bash
+      run: |
+        VERSION=${{ env.VERSION }}
+        PORTABLE_DIR="GestioneFeriePAR_Portable_v${VERSION}_linux_amd64"
+        mkdir -p "portable_stage/${PORTABLE_DIR}/data"
+        cp -r dist/GestioneFeriePAR/* "portable_stage/${PORTABLE_DIR}/"
+        chmod +x "portable_stage/${PORTABLE_DIR}/GestioneFeriePAR"
+        cat <<EOF > "portable_stage/${PORTABLE_DIR}/portable.txt"
+        La presenza di questo file attiva la modalita' portatile: dati, backup e log vengono salvati nella sottocartella ./data.
+        EOF
+        tar -czf "${PORTABLE_DIR}.tar.gz" -C portable_stage "${PORTABLE_DIR}"
+
     - name: Pubblica la Release su GitHub (Linux)
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ env.VERSION }}
-        files: GestioneFeriePAR_v${{ env.VERSION }}_amd64.deb
+        files: |
+          GestioneFeriePAR_v${{ env.VERSION }}_amd64.deb
+          GestioneFeriePAR_Portable_v${{ env.VERSION }}_linux_amd64.tar.gz
+        name: Gestione Ferie/PAR v${{ env.VERSION }}
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

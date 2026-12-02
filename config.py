@@ -3,11 +3,13 @@ Modulo di configurazione.
 Contiene le costanti globali, i percorsi di base dell'applicazione e le info di versione.
 """
 
+import logging
 import os
 import pathlib
 import shutil
 import sys
-import logging
+from typing import List, Mapping, Optional
+
 
 # --- PERCORSO BASE DELLE RISORSE ---
 # Da sorgente le risorse stanno accanto ai moduli; in un eseguibile PyInstaller
@@ -18,10 +20,17 @@ def _resource_base() -> str:
     return os.path.dirname(__file__)
 
 
+def _get_app_dir() -> pathlib.Path:
+    """Restituisce la cartella dell'eseguibile (frozen) o dei sorgenti."""
+    if getattr(sys, "frozen", False):
+        return pathlib.Path(sys.executable).resolve().parent
+    return pathlib.Path(__file__).resolve().parent
+
+
 # --- INFO VERSIONE E AGGIORNAMENTI ---
 # Legge la versione da version.txt per evitare duplicazione.
 # Il fallback deve restare allineato a version.txt (verificato da un test).
-_FALLBACK_APP_VERSION = "2.7.0"
+_FALLBACK_APP_VERSION = "2.7.1"
 try:
     with open(os.path.join(_resource_base(), "version.txt"), "r") as f:
         APP_VERSION = f.read().strip()
@@ -35,6 +44,7 @@ GITHUB_REPO = os.getenv("GITHUB_REPO", "GestioneFeriePAR")
 GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
 
+
 # --- ICONA APPLICAZIONE ---
 # Risolve icon.ico sia da sorgente sia da eseguibile PyInstaller (risorse in _MEIPASS).
 def _get_icon_path() -> str:
@@ -44,12 +54,50 @@ def _get_icon_path() -> str:
 
 ICON_PATH = _get_icon_path()
 
+
 # --- PERCORSI E FILE ---
-# Percorsi di salvataggio (cartella dati applicativa dell'utente, per piattaforma):
+def is_portable_mode(
+    app_dir: Optional[pathlib.Path] = None,
+    argv: Optional[List[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Verifica se l'applicazione è avviata in modalità portatile.
+
+    La modalità portatile si attiva se è presente almeno una di queste condizioni:
+    - variabile d'ambiente `FEPAR_PORTABLE` impostata a `1`, `true` o `yes`;
+    - flag `--portable` negli argomenti della riga di comando;
+    - file marker `portable.txt` o `.portable` accanto all'eseguibile;
+    - sottocartella `data/` accanto all'eseguibile.
+    """
+    env_map = os.environ if env is None else env
+    if env_map.get("FEPAR_PORTABLE", "").strip().lower() in {"1", "true", "yes"}:
+        return True
+
+    args = sys.argv if argv is None else argv
+    if "--portable" in args:
+        return True
+
+    root = _get_app_dir() if app_dir is None else app_dir
+    return (
+        (root / "portable.txt").is_file()
+        or (root / ".portable").is_file()
+        or (root / "data").is_dir()
+    )
+
+
+# Percorsi di salvataggio:
+# - Modalità portatile: <cartella_eseguibile>/data
 # - Windows: %APPDATA%\FeParManager
 # - macOS:   ~/Library/Application Support/FeParManager
 # - Linux:   $XDG_DATA_HOME/FeParManager (o ~/.local/share/FeParManager)
-def _get_base_dir() -> pathlib.Path:
+def _get_base_dir(
+    portable: Optional[bool] = None,
+    app_dir: Optional[pathlib.Path] = None,
+) -> pathlib.Path:
+    root = _get_app_dir() if app_dir is None else app_dir
+    if is_portable_mode(app_dir=root) if portable is None else portable:
+        return root / "data"
+
     if sys.platform == "win32":
         base = os.environ.get("APPDATA", os.path.expanduser("~"))
     elif sys.platform == "darwin":
@@ -59,19 +107,20 @@ def _get_base_dir() -> pathlib.Path:
     return pathlib.Path(base) / "FeParManager"
 
 
-BASE_DIR = _get_base_dir()
+IS_PORTABLE = is_portable_mode()
+BASE_DIR = _get_base_dir(portable=IS_PORTABLE)
 BASE_DIR.mkdir(parents=True, exist_ok=True)
 
 # Migrazione una tantum: le versioni precedenti salvavano sempre in ~/FeParManager
-# anche su Linux/macOS. Se la nuova cartella e' vuota ma la vecchia esiste, sposta
-# i file per non far perdere i dati agli utenti già esistenti.
-_OLD_BASE_DIR = pathlib.Path(os.path.expanduser("~")) / "FeParManager"
-if _OLD_BASE_DIR != BASE_DIR and _OLD_BASE_DIR.is_dir():
-    for _nome_file in ("dati_ferie_par.json", "dati_ferie_par.bak", "ferie_par.log"):
-        _vecchio = _OLD_BASE_DIR / _nome_file
-        _nuovo = BASE_DIR / _nome_file
-        if _vecchio.exists() and not _nuovo.exists():
-            shutil.move(str(_vecchio), str(_nuovo))
+# anche su Linux/macOS. In modalità portatile non tocca i dati locali del PC ospite.
+if not IS_PORTABLE:
+    _OLD_BASE_DIR = pathlib.Path(os.path.expanduser("~")) / "FeParManager"
+    if _OLD_BASE_DIR != BASE_DIR and _OLD_BASE_DIR.is_dir():
+        for _nome_file in ("dati_ferie_par.json", "dati_ferie_par.bak", "ferie_par.log"):
+            _vecchio = _OLD_BASE_DIR / _nome_file
+            _nuovo = BASE_DIR / _nome_file
+            if _vecchio.exists() and not _nuovo.exists():
+                shutil.move(str(_vecchio), str(_nuovo))
 
 FILE_DATI = str(BASE_DIR / "dati_ferie_par.json")
 FILE_BACKUP = str(BASE_DIR / "dati_ferie_par.bak")
