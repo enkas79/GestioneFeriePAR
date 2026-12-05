@@ -60,6 +60,10 @@ class TestCalcolatoreFeriePAR:
         assert hasattr(window, 'tab_saldi')
         assert hasattr(window, 'bar_ferie')
         assert hasattr(window, 'bar_par')
+        assert hasattr(window, 'check_includi_futuri')
+        assert hasattr(window, 'lbl_badge_futuri')
+        assert window.check_includi_futuri.isChecked() is False
+        assert window.lbl_badge_futuri.isHidden() is True
 
     def test_validazione_nominativo(self, qtbot):
         """Test validazione nominativo vuoto."""
@@ -119,9 +123,95 @@ class TestCalcolatoreFeriePAR:
         # Calcola saldi
         window.calcola()
 
-        # Verifica che i saldi siano stati calcolati
+        # Verifica che i saldi siano stati calcolati e la tabella abbia le 10 colonne previste
         assert window._ultimo_calc_ferie != {}
         assert window._ultimo_calc_par != {}
+        assert window.tab_saldi.columnCount() == 10
+        assert window.tab_saldi.rowCount() == 2
+        headers = [
+            window.tab_saldi.horizontalHeaderItem(c).text().replace("\n", " ")
+            for c in range(10)
+        ]
+        assert headers == [
+            "Tipo",
+            "Diritto annuo",
+            "AP Iniziale",
+            "AP Usato",
+            "AP Restante",
+            "AC Maturato",
+            "AC Usato",
+            "AC Restante",
+            "Disponibili oggi",
+            "Presunto fine anno",
+        ]
+        assert hasattr(window, "box_legenda")
+        assert "AP Restante" in window.lbl_legenda.text()
+        assert "calendario AC" in window.lbl_legenda.text()
+        assert "AC Restante" in window.lbl_legenda.text()
+        assert "Toggle futuri" in window.lbl_legenda.text()
+
+    def test_toggle_futuri_cascata_e_badge(self, qtbot):
+        """Test attivazione/disattivazione toggle futuri con cascata AP -> AC."""
+        from datetime import date
+        from ui import CalcolatoreFeriePAR
+        from PyQt6.QtCore import QDate
+
+        class _FixedDate(date):
+            @classmethod
+            def today(cls):
+                return date(2026, 7, 1)
+
+        window = CalcolatoreFeriePAR()
+        qtbot.addWidget(window)
+
+        window.txt_nominativo.setText("Mario Rossi")
+        window.dm.calendario.aggiorna_da_testo("")
+        window.dm.storico_assenze = [
+            {"data": QDate(2026, 3, 10), "tipo": config.TIPO_FERIE, "ore": 8.0},
+            {"data": QDate(2026, 8, 5), "tipo": config.TIPO_FERIE, "ore": 8.0},
+            {"data": QDate(2026, 9, 10), "tipo": config.TIPO_PAR, "ore": 4.0},
+        ]
+        window.dm.calendario.date_collettive.add("2026-08-14")
+        window.dm.calendario.tipi_collettivi["2026-08-14"] = config.TIPO_FERIE
+        window.dm.res_ap_ferie = 16.0
+        window.dm.res_ap_par = 0.0
+        window.date_assunzione.setDate(QDate(2018, 1, 1))
+        window.check_patrono.setChecked(False)
+
+        with patch("ui.date", _FixedDate):
+            window.check_includi_futuri.setChecked(False)
+            window.calcola()
+
+            # Stato base (OFF): AP Restante 8h, AC Usato 0h, Disponibili 88h, badge nascosto
+            assert window.lbl_badge_futuri.isHidden() is True
+            assert window.tab_saldi.item(0, 4).text() == "8 h"
+            assert window.tab_saldi.item(0, 6).text() == "0 h"
+            assert window.tab_saldi.item(0, 8).text() == "88 h"
+            assert window.bar_ferie.format() == "88 h disponibili"
+            bar_ferie_base = window.bar_ferie.value()
+            bar_par_base = window.bar_par.value()
+
+            # Attiva toggle (ON): 16h future FERIE -> 8h su AP Restante, 8h su AC Usato
+            window.check_includi_futuri.setChecked(True)
+            assert window.lbl_badge_futuri.isHidden() is False
+            assert "FUTURI INCLUSI" in window.lbl_badge_futuri.text()
+            assert "Ferie 16 h | PAR 4 h" in window.lbl_badge_futuri.text()
+            assert window.tab_saldi.item(0, 4).text() == "0 h"
+            assert window.tab_saldi.item(0, 6).text() == "8 h"
+            assert window.tab_saldi.item(0, 8).text() == "72 h"
+            assert window.tab_saldi.item(0, 9).text() == "152 h"
+            assert window.bar_ferie.format() == "72 h disponibili"
+            assert window.bar_ferie.value() < bar_ferie_base
+            assert window.tab_saldi.item(1, 6).text() == "4 h"
+            assert window.bar_par.format() == "48 h disponibili"
+            assert window.bar_par.value() < bar_par_base
+
+            # Disattiva nuovamente (OFF): ripristina saldi base e nasconde badge
+            window.check_includi_futuri.setChecked(False)
+            assert window.lbl_badge_futuri.isHidden() is True
+            assert window.tab_saldi.item(0, 8).text() == "88 h"
+            assert window.bar_ferie.format() == "88 h disponibili"
+            assert window.bar_ferie.value() == bar_ferie_base
 
 
 @pytest.mark.skipif(not (HAS_PYQT6 and HAS_PYTEST_QT), reason="Richiede PyQt6 e pytest-qt")

@@ -525,7 +525,11 @@ class DataManager:
             return False
 
     def calcola_saldi(
-        self, data_assunzione: date, includi_patrono: bool, oggi: date = None
+        self,
+        data_assunzione: date,
+        includi_patrono: bool,
+        oggi: date = None,
+        includi_futuri: bool = False,
     ) -> Dict[str, Dict[str, float]]:
         """
         Calcola i saldi di Ferie e PAR in modo indipendente dalla UI.
@@ -534,6 +538,9 @@ class DataManager:
             data_assunzione (date): Data di assunzione del dipendente.
             includi_patrono (bool): Se includere il S. Patrono (+8h).
             oggi (date, optional): Data di riferimento per il calcolo. Default: date.today().
+            includi_futuri (bool, optional): Se True, include nel prospetto anche le
+                assenze future dell'anno corrente (a calendario e non), scalandole in
+                cascata prima sull'AP residuo e poi sull'AC residuo. Default: False.
 
         Returns:
             Dict[str, Dict[str, float]]: Dizionario con i risultati per Ferie e PAR.
@@ -549,7 +556,9 @@ class DataManager:
         god_f_totale, god_p_totale = 0.0, 0.0
         god_f_anno_precedente, god_p_anno_precedente = 0.0, 0.0
         god_f_programmato_personale, god_p_programmato_personale = 0.0, 0.0
+        futuri_f_ore, futuri_p_ore = 0.0, 0.0
         anno_precedente = oggi.year - 1
+        data_rif_tuple = (oggi.year, oggi.month, oggi.day)
 
         # Unisce storico reale e calendario collettivo
         assenze = self.assenze_effettive_e_programmate()
@@ -569,21 +578,24 @@ class DataManager:
             if anno_assenza != oggi.year:
                 continue
 
+            data_item_tuple = (x["data"].year(), x["data"].month(), x["data"].day())
+            if data_item_tuple > data_rif_tuple:
+                if x["tipo"] == config.TIPO_FERIE:
+                    futuri_f_ore += x["ore"]
+                elif x["tipo"] == config.TIPO_PAR:
+                    futuri_p_ore += x["ore"]
+                continue
+
             is_cal = self.calendario.is_collettivo(x["data"]) or x.get("origine") == "Calendario"
-            is_programmata_personale = x.get("origine") == "Programmata" and not is_cal
 
             if x["tipo"] == config.TIPO_FERIE:
                 god_f_totale += x["ore"]
                 if is_cal:
                     god_f_cal += x["ore"]
-                elif is_programmata_personale:
-                    god_f_programmato_personale += x["ore"]
             elif x["tipo"] == config.TIPO_PAR:
                 god_p_totale += x["ore"]
                 if is_cal:
                     god_p_cal += x["ore"]
-                elif is_programmata_personale:
-                    god_p_programmato_personale += x["ore"]
 
         mat_f = (sp_ferie / 12.0) * mesi
         mat_p = (sp_par / 12.0) * mesi
@@ -607,10 +619,39 @@ class DataManager:
             goduto_programmato_personale=god_p_programmato_personale
         )
 
+        self._applica_futuri_cascata(risultato_ferie, futuri_f_ore, includi_futuri)
+        self._applica_futuri_cascata(risultato_par, futuri_p_ore, includi_futuri)
+
         return {
             "ferie": risultato_ferie,
             "par": risultato_par
         }
+
+    @staticmethod
+    def _applica_futuri_cascata(
+        risultato: Dict[str, float], futuri_ore: float, includi_futuri: bool
+    ) -> None:
+        """Applica le ore future pianificate in cascata AP -> AC quando il toggle è attivo."""
+        risultato["futuri_pianificati"] = futuri_ore
+        risultato["futuri_inclusi"] = futuri_ore if includi_futuri else 0.0
+        if not includi_futuri or futuri_ore <= 0.0:
+            return
+
+        ap_restante_base = risultato["res_ap_netto"]
+        consumo_ap = min(futuri_ore, max(ap_restante_base, 0.0))
+        consumo_ac = futuri_ore - consumo_ap
+
+        risultato["ap_scalato_anno_corrente"] += consumo_ap
+        risultato["ap_scalato_totale"] += consumo_ap
+        risultato["res_ap_netto"] = ap_restante_base - consumo_ap
+        risultato["ac_usato"] += consumo_ac
+        risultato["ac_restante"] = risultato["maturato"] - risultato["ac_usato"]
+        risultato["maturato_netto"] = risultato["ac_restante"]
+        risultato["goduto_tot"] += futuri_ore
+        risultato["saldo"] = risultato["res_ap_netto"] + risultato["ac_restante"]
+        risultato["presunto_fine_anno"] = (
+            risultato["res_ap_netto"] + risultato["diritto"] - risultato["ac_usato"]
+        )
 
     def assenze_effettive_e_programmate(self) -> List[Dict[str, Any]]:
         """
@@ -847,6 +888,8 @@ class CalcolatoreLogica:
         presunto_fine_anno = res_ap + diritto - goduto_totale
         ap_scalato_anno_corrente = consumo_ap_programmato + consumo_ap_normale
         ap_scalato_totale = ap_scalato_anno_precedente + ap_scalato_anno_corrente
+        ac_usato = goduto_cal + consumo_mat_programmato + consumo_mat_normale
+        ac_restante = maturato - ac_usato
 
         return {
             "diritto": diritto,
@@ -861,6 +904,8 @@ class CalcolatoreLogica:
             "goduto_programmato_personale": goduto_programmato_personale,
             "goduto_cal": goduto_cal,
             "goduto_tot": goduto_totale,
+            "ac_usato": ac_usato,
+            "ac_restante": ac_restante,
             "maturato_netto": maturato_netto,
             "res_ap_netto": res_ap_netto,
             "saldo": saldo,

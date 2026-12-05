@@ -14,9 +14,11 @@ from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout,
                              QTableWidgetItem, QHeaderView, QComboBox, QMessageBox,
                              QAbstractItemView, QLineEdit, QFileDialog, QInputDialog,
                              QGridLayout, QDialog, QTextBrowser,
-                             QDialogButtonBox, QProgressBar, QProgressDialog)
+                             QDialogButtonBox, QProgressBar, QProgressDialog,
+                             QFrame, QStyledItemDelegate)
 from PyQt6.QtCore import Qt, QDate, QUrl, QThread, QTimer, pyqtSignal, QObject
-from PyQt6.QtGui import QFont, QColor, QAction, QTextDocument, QKeySequence, QShortcut, QDesktopServices
+from PyQt6.QtGui import (QFont, QColor, QAction, QTextDocument, QKeySequence,
+                         QShortcut, QDesktopServices, QPainter, QPen)
 from PyQt6.QtPrintSupport import QPrinter
 
 import config
@@ -28,6 +30,47 @@ from models import (DataManager, BustaPageParser, CalcolatoreLogica,
 
 # Configura logging per la UI
 ui_logger = logging.getLogger("ui")
+
+# Colonne in cui inizia un nuovo blocco logico nella tabella saldi (AP, AC, Totali)
+_SALDI_BLOCCO_INIZIO = {2, 5, 8}
+_SALDI_BLOCCO_ACCENTI = {
+    2: "#d97706", 3: "#d97706", 4: "#d97706",  # Blocco AP (ambra)
+    5: "#0284c7", 6: "#0284c7", 7: "#0284c7",  # Blocco AC (azzurro)
+    8: "#16a34a", 9: "#475569",                # Blocco Totali (verde / ardesia)
+}
+
+
+class _SaldiHeaderView(QHeaderView):
+    """Header della tabella saldi con accento superiore per gruppo e separatori tra blocchi."""
+
+    def paintSection(self, painter: QPainter, rect, logicalIndex: int) -> None:
+        super().paintSection(painter, rect, logicalIndex)
+        painter.save()
+        accent = _SALDI_BLOCCO_ACCENTI.get(logicalIndex)
+        if accent:
+            painter.fillRect(rect.left(), rect.top(), rect.width(), 3, QColor(accent))
+        if logicalIndex in _SALDI_BLOCCO_INIZIO:
+            painter.setPen(QPen(QColor("#94a3b8"), 2))
+            painter.drawLine(rect.left() + 1, rect.top(), rect.left() + 1, rect.bottom())
+        painter.restore()
+
+
+class _SaldiBlockDelegate(QStyledItemDelegate):
+    """Delegate della tabella saldi per disegnare i separatori verticali tra i blocchi logici."""
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        super().paint(painter, option, index)
+        painter.save()
+        rect = option.rect
+        if index.column() in _SALDI_BLOCCO_INIZIO:
+            painter.setPen(QPen(QColor("#94a3b8"), 2))
+            painter.drawLine(rect.left() + 1, rect.top(), rect.left() + 1, rect.bottom())
+        else:
+            painter.setPen(QPen(QColor("#e2e8f0"), 1))
+            painter.drawLine(rect.left(), rect.top(), rect.left(), rect.bottom())
+        painter.setPen(QPen(QColor("#e2e8f0"), 1))
+        painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+        painter.restore()
 
 
 class _UpdateWorker(QObject):
@@ -259,7 +302,25 @@ class CalcolatoreFeriePAR(QMainWindow):
                 background-color: #ffffff;
                 alternate-background-color: #f6f8fb;
             }
-            QTableWidget#tab_saldi::item { padding: 8px 6px; }
+            QTableWidget#tab_saldi::item { padding: 6px 4px; }
+            QFrame#box_legenda {
+                background-color: #f8fafc;
+                border: 1px solid #d7dde6;
+                border-radius: 6px;
+            }
+            QLabel#lbl_legenda {
+                font-size: 12px;
+                color: #334155;
+            }
+            QLabel#lbl_badge_futuri {
+                background-color: #fef3c7;
+                color: #92400e;
+                border: 1px solid #f59e0b;
+                border-radius: 4px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: bold;
+            }
             QHeaderView {
                 background-color: #eef2f7;
             }
@@ -617,21 +678,55 @@ class CalcolatoreFeriePAR(QMainWindow):
         hbox_hdr.addWidget(btn_edit)
         vbox_saldi.addLayout(hbox_hdr)
 
+        hbox_futuri = QHBoxLayout()
+        self.check_includi_futuri = QCheckBox("Includi ferie/PAR futuri (calendario e non)")
+        self.check_includi_futuri.setChecked(False)
+        self.check_includi_futuri.setToolTip(
+            "Se attivo, include nel prospetto le ferie/PAR future pianificate "
+            "(a calendario e non a calendario), scalate prima su AP Restante e poi su AC Restante."
+        )
+        self.check_includi_futuri.stateChanged.connect(self.calcola)
+
+        self.lbl_badge_futuri = QLabel("")
+        self.lbl_badge_futuri.setObjectName("lbl_badge_futuri")
+        self.lbl_badge_futuri.setVisible(False)
+
+        hbox_futuri.addWidget(self.check_includi_futuri)
+        hbox_futuri.addSpacing(8)
+        hbox_futuri.addWidget(self.lbl_badge_futuri)
+        hbox_futuri.addStretch()
+        vbox_saldi.addLayout(hbox_futuri)
+
         self.tab_saldi = QTableWidget()
         self.tab_saldi.setObjectName("tab_saldi")
-        self.tab_saldi.setColumnCount(9)
+        self.tab_saldi.setColumnCount(10)
+        self.tab_saldi.setHorizontalHeader(_SaldiHeaderView(Qt.Orientation.Horizontal, self.tab_saldi))
+        self.tab_saldi.setItemDelegate(_SaldiBlockDelegate(self.tab_saldi))
         self.tab_saldi.setHorizontalHeaderLabels([
-            "Tipo", "Diritto\nannuo", "Residuo AP\niniziale", "AP usato\ntotale",
-            "Maturato\nad oggi", "Usato\ntotale", "Residuo AP\nrimasto",
-            "Disponibili\noggi", "Presunto\nfine anno"
+            "Tipo",
+            "Diritto\nannuo",
+            "AP\nIniziale",
+            "AP\nUsato",
+            "AP\nRestante",
+            "AC\nMaturato",
+            "AC\nUsato",
+            "AC\nRestante",
+            "Disponibili\noggi",
+            "Presunto\nfine anno",
         ])
-        self.tab_saldi.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.tab_saldi.horizontalHeader().setStretchLastSection(True)
-        self.tab_saldi.horizontalHeader().setMinimumSectionSize(78)
+        header_saldi = self.tab_saldi.horizontalHeader()
+        header_saldi.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        for col in range(1, 10):
+            header_saldi.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        header_saldi.setMinimumSectionSize(62)
+        header_saldi.setMinimumHeight(44)
+        header_saldi.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+
         self.tab_saldi.verticalHeader().setVisible(False)
         self.tab_saldi.verticalHeader().setDefaultSectionSize(42)
-        self.tab_saldi.setMinimumHeight(150)
-        self.tab_saldi.setAlternatingRowColors(True)
+        self.tab_saldi.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tab_saldi.setFixedHeight(134)
+        self.tab_saldi.setAlternatingRowColors(False)
         self.tab_saldi.setShowGrid(False)
         self.tab_saldi.setWordWrap(True)
         self.tab_saldi.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -641,7 +736,28 @@ class CalcolatoreFeriePAR(QMainWindow):
         self._imposta_cella_saldi(0, 0, config.TIPO_FERIE, evidenza="tipo")
         self._imposta_cella_saldi(1, 0, config.TIPO_PAR, evidenza="tipo")
         vbox_saldi.addWidget(self.tab_saldi)
-        vbox_saldi.addSpacing(10)
+
+        self.box_legenda = QFrame()
+        self.box_legenda.setObjectName("box_legenda")
+        lay_legenda = QVBoxLayout(self.box_legenda)
+        lay_legenda.setContentsMargins(12, 8, 12, 8)
+        self.lbl_legenda = QLabel(
+            "<b>Come si leggono i conti:</b><br>"
+            "&bull; <b>AP:</b> <code>AP Restante</code> = AP Iniziale &minus; AP Usato<br>"
+            "&bull; <b>AC:</b> <code>AC Usato</code> = Ferie/PAR a calendario AC + "
+            "eventuali ore scalate su AC dopo esaurimento AP "
+            "&nbsp;|&nbsp; <code>AC Restante</code> = AC Maturato &minus; AC Usato<br>"
+            "&bull; <b>Totali:</b> <code>Disponibili oggi</code> = AP Restante + AC Restante "
+            "&nbsp;|&nbsp; <code>Presunto fine anno</code> = AP Restante + Diritto annuo &minus; AC Usato<br>"
+            "&bull; <b>Toggle futuri:</b> se attivo, include ferie/PAR futuri (a calendario e non), "
+            "scalati prima su <code>AP Restante</code> e poi su <code>AC Restante</code>."
+        )
+        self.lbl_legenda.setObjectName("lbl_legenda")
+        self.lbl_legenda.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_legenda.setWordWrap(True)
+        lay_legenda.addWidget(self.lbl_legenda)
+        vbox_saldi.addWidget(self.box_legenda)
+        vbox_saldi.addStretch()
 
         lbl_f = QLabel("Ferie disponibili oggi:")
         lbl_f.setStyleSheet("font-weight: bold;")
@@ -899,25 +1015,43 @@ class CalcolatoreFeriePAR(QMainWindow):
         d_ass = date(qd.year(), qd.month(), qd.day())
         today = date.today()
         includi_patrono = self.check_patrono.isChecked()
+        includi_futuri = self.check_includi_futuri.isChecked()
 
         ui_logger.info("Avvio calcolo saldi...")
 
         try:
-            risultati = self.dm.calcola_saldi(d_ass, includi_patrono, oggi=today)
+            risultati = self.dm.calcola_saldi(
+                d_ass, includi_patrono, oggi=today, includi_futuri=includi_futuri
+            )
             self._ultimo_calc_ferie = risultati["ferie"]
             self._ultimo_calc_par = risultati["par"]
 
             self._aggiorna_riga(0, self._ultimo_calc_ferie, self.bar_ferie, config.TIPO_FERIE)
             self._aggiorna_riga(1, self._ultimo_calc_par, self.bar_par, config.TIPO_PAR)
+            self._aggiorna_badge_futuri(includi_futuri)
 
             ui_logger.info("Calcolo saldi completato.")
         except Exception as e:
             ui_logger.error(f"Errore durante il calcolo saldi: {e}")
             QMessageBox.critical(self, "Errore", f"Impossibile calcolare i saldi: {e}")
 
+    def _aggiorna_badge_futuri(self, includi_futuri: bool) -> None:
+        """Mostra o nasconde il badge informativo quando i futuri sono inclusi."""
+        if not includi_futuri:
+            self.lbl_badge_futuri.setVisible(False)
+            self.lbl_badge_futuri.setText("")
+            return
+        fut_f = self._ultimo_calc_ferie.get("futuri_inclusi", 0.0)
+        fut_p = self._ultimo_calc_par.get("futuri_inclusi", 0.0)
+        self.lbl_badge_futuri.setText(
+            f"FUTURI INCLUSI (calendario e non): "
+            f"Ferie {utils.format_ore_decimali(fut_f)} | PAR {utils.format_ore_decimali(fut_p)}"
+        )
+        self.lbl_badge_futuri.setVisible(True)
+
     def _imposta_cella_saldi(self, row: int, col: int, testo: str,
                             evidenza: str = "normale") -> QTableWidgetItem:
-        """Crea una cella dei saldi con allineamento, colori e tooltip coerenti."""
+        """Crea una cella dei saldi con allineamento, colori per blocco e tooltip coerenti."""
         item = QTableWidgetItem(testo)
         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         item.setToolTip(testo)
@@ -937,11 +1071,18 @@ class CalcolatoreFeriePAR(QMainWindow):
         elif evidenza == "presunto":
             item.setFont(QFont("Arial", 11, QFont.Weight.Bold))
             item.setForeground(QColor("#344054"))
-            item.setBackground(QColor("#f5f7fa"))
+            item.setBackground(QColor("#f3f4f6"))
         elif evidenza == "attenzione":
             item.setFont(QFont("Arial", 10, QFont.Weight.Bold))
             item.setForeground(QColor("#b54708"))
             item.setBackground(QColor("#fff3cd"))
+        else:
+            if col in (2, 3, 4):
+                item.setBackground(QColor("#fffaf0"))
+            elif col in (5, 6, 7):
+                item.setBackground(QColor("#f0f7ff"))
+            else:
+                item.setBackground(QColor("#f8fafc"))
 
         self.tab_saldi.setItem(row, col, item)
         return item
@@ -949,27 +1090,40 @@ class CalcolatoreFeriePAR(QMainWindow):
     def _aggiorna_riga(self, row: int, r: Dict[str, float], bar: QProgressBar, tipo: str) -> None:
         """Aggiorna la riga dei saldi usando ore decimali leggibili per l'utente."""
         self._imposta_cella_saldi(row, 1, utils.format_ore_decimali(r["diritto"]))
+
+        # Blocco Anno Precedente (AP)
         self._imposta_cella_saldi(row, 2, utils.format_ore_decimali(r.get("res_ap_iniziale", r["res_ap"])))
         ap_scalato_totale = r.get("ap_scalato_totale", r.get("ap_scalato_anno_precedente", 0.0))
-        self._imposta_cella_saldi(row, 3, utils.format_ore_decimali(ap_scalato_totale),
-                                  evidenza="attenzione" if ap_scalato_totale > 0 else "normale")
-        self._imposta_cella_saldi(row, 4, utils.format_ore_decimali(r["maturato"]))
-        self._imposta_cella_saldi(row, 5, utils.format_ore_decimali(r["goduto_tot"]))
-
+        self._imposta_cella_saldi(
+            row, 3, utils.format_ore_decimali(ap_scalato_totale),
+            evidenza="attenzione" if ap_scalato_totale > 0 else "normale",
+        )
         if r["res_ap_netto"] == 0 and r["res_ap"] > 0:
             evidenza_ap = "attenzione"
         elif r["res_ap_netto"] < 0:
             evidenza_ap = "saldo_ko"
         else:
             evidenza_ap = "normale"
-        self._imposta_cella_saldi(row, 6, utils.format_ore_decimali(r["res_ap_netto"]), evidenza=evidenza_ap)
+        self._imposta_cella_saldi(row, 4, utils.format_ore_decimali(r["res_ap_netto"]), evidenza=evidenza_ap)
 
+        # Blocco Anno Corrente (AC)
+        self._imposta_cella_saldi(row, 5, utils.format_ore_decimali(r["maturato"]))
+        ac_usato = r.get(
+            "ac_usato",
+            max(0.0, r["goduto_tot"] - r.get("ap_scalato_anno_corrente", 0.0)),
+        )
+        self._imposta_cella_saldi(row, 6, utils.format_ore_decimali(ac_usato))
+        ac_restante = r.get("ac_restante", r.get("maturato_netto", 0.0))
+        evidenza_ac = "saldo_ko" if ac_restante < 0 else "normale"
+        self._imposta_cella_saldi(row, 7, utils.format_ore_decimali(ac_restante), evidenza=evidenza_ac)
+
+        # Blocco Totali
         evidenza_saldo = "saldo_ko" if r["saldo"] < 0 else "saldo_ok"
-        self._imposta_cella_saldi(row, 7, utils.format_ore_decimali(r["saldo"]), evidenza=evidenza_saldo)
+        self._imposta_cella_saldi(row, 8, utils.format_ore_decimali(r["saldo"]), evidenza=evidenza_saldo)
 
-        self._imposta_cella_saldi(row, 8, utils.format_ore_decimali(r.get("presunto_fine_anno", 0.0)),
-                                  evidenza="presunto")
-        self.tab_saldi.resizeColumnsToContents()
+        presunto = r.get("presunto_fine_anno", 0.0)
+        evidenza_presunto = "saldo_ko" if presunto < 0 else "presunto"
+        self._imposta_cella_saldi(row, 9, utils.format_ore_decimali(presunto), evidenza=evidenza_presunto)
 
         totale = max(r["res_ap"] + r["diritto"], 1.0)
         saldo = max(r["saldo"], 0.0)
@@ -1177,6 +1331,7 @@ class CalcolatoreFeriePAR(QMainWindow):
             risultato_ferie=self._ultimo_calc_ferie,
             risultato_par=self._ultimo_calc_par,
             righe_storico=righe_storico,
+            includi_futuri=self.check_includi_futuri.isChecked(),
         )
 
         printer = QPrinter(QPrinter.PrinterMode.ScreenResolution)

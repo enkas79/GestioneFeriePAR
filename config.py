@@ -30,7 +30,7 @@ def _get_app_dir() -> pathlib.Path:
 # --- INFO VERSIONE E AGGIORNAMENTI ---
 # Legge la versione da version.txt per evitare duplicazione.
 # Il fallback deve restare allineato a version.txt (verificato da un test).
-_FALLBACK_APP_VERSION = "2.8.0"
+_FALLBACK_APP_VERSION = "2.8.1"
 try:
     with open(os.path.join(_resource_base(), "version.txt"), "r") as f:
         APP_VERSION = f.read().strip()

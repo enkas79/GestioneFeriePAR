@@ -105,6 +105,8 @@ class TestCalcolatoreLogica:
         # Maturato netto: 80 - 0 = 80
         # Saldo: 10 + 80 = 90
         assert risultato["res_ap_netto"] == 10.0
+        assert risultato["ac_usato"] == 0.0
+        assert risultato["ac_restante"] == 80.0
         assert risultato["maturato_netto"] == 80.0
         assert risultato["saldo"] == 90.0
 
@@ -118,11 +120,35 @@ class TestCalcolatoreLogica:
             goduto_cal=10.0,
         )
         # Residuo AP: 40 - 20 = 20
-        # Maturato netto: 80 - 10 = 70
+        # AC usato = goduto_tot (30) - ap_scalato_anno_corrente (20) = 10
+        # AC restante = 80 - 10 = 70
         # Saldo: 20 + 70 = 90
         assert risultato["res_ap_netto"] == 20.0
+        assert risultato["ac_usato"] == 10.0
+        assert risultato["ac_restante"] == 70.0
         assert risultato["maturato_netto"] == 70.0
         assert risultato["saldo"] == 90.0
+
+    def test_fifo_avanzato_sforo_oltre_ap(self):
+        """Test FIFO avanzato quando il goduto supera il residuo AP."""
+        risultato = CalcolatoreLogica.fifo_avanzato(
+            diritto=160.0,
+            res_ap=16.0,
+            maturato=80.0,
+            goduto_normale=24.0,
+            goduto_cal=8.0,
+        )
+        # AP Usato = 16, AP Restante = 0
+        # AC Usato = 32 - 16 = 16 (8 normale eccedente + 8 cal)
+        # AC Restante = 80 - 16 = 64
+        # Disponibili oggi = 0 + 64 = 64
+        # Presunto fine anno = 0 + 160 - 16 = 144
+        assert risultato["ap_scalato_totale"] == 16.0
+        assert risultato["res_ap_netto"] == 0.0
+        assert risultato["ac_usato"] == 16.0
+        assert risultato["ac_restante"] == 64.0
+        assert risultato["saldo"] == 64.0
+        assert risultato["presunto_fine_anno"] == 144.0
 
 
 @pytest.mark.skip(reason="Richiede PyQt6.QtCore.QDate reale per parsing complesso")
@@ -544,3 +570,122 @@ class TestCoerenzaVersione:
         assert config.APP_VERSION == versione_txt
 
 
+class TestFuturiToggle:
+    """Test per inclusione/esclusione assenze future (a calendario e non) in cascata AP -> AC."""
+
+    @staticmethod
+    def _crea_dm_con_futuri():
+        dm = DataManager()
+        dm.res_ap_ferie = 16.0
+        dm.res_ap_par = 4.0
+
+        # Assenze passate/odierne (<= 2025-07-01)
+        dm.storico_assenze.append({"data": create_mock_qdate(2025, 3, 10), "tipo": config.TIPO_FERIE, "ore": 8.0})
+        dm.storico_assenze.append({"data": create_mock_qdate(2025, 4, 15), "tipo": config.TIPO_PAR, "ore": 4.0})
+
+        # Assenza futura personale (> 2025-07-01)
+        dm.storico_assenze.append({"data": create_mock_qdate(2025, 8, 5), "tipo": config.TIPO_FERIE, "ore": 8.0})
+        dm.storico_assenze.append({"data": create_mock_qdate(2025, 9, 10), "tipo": config.TIPO_PAR, "ore": 4.0})
+
+        # Assenza futura da calendario collettivo (> 2025-07-01)
+        dm.calendario.date_collettive.add("2025-08-14")
+        dm.calendario.tipi_collettivi["2025-08-14"] = config.TIPO_FERIE
+        dm.calendario.date_collettive.add("2025-12-24")
+        dm.calendario.tipi_collettivi["2025-12-24"] = config.TIPO_PAR
+        return dm
+
+    def test_default_esclude_futuri_calendario_e_non(self):
+        dm = self._crea_dm_con_futuri()
+        oggi = date(2025, 7, 1)
+        assunzione = date(2018, 1, 1)
+
+        ris = dm.calcola_saldi(assunzione, False, oggi=oggi)
+        ris_off = dm.calcola_saldi(assunzione, False, oggi=oggi, includi_futuri=False)
+
+        assert ris == ris_off
+        # Base Ferie: diritto 160, maturato 80 (6 mesi chiusi), AP iniziale 16, usato AP 8 -> AP restante 8
+        assert ris["ferie"]["res_ap_netto"] == 8.0
+        assert ris["ferie"]["ac_usato"] == 0.0
+        assert ris["ferie"]["ac_restante"] == 80.0
+        assert ris["ferie"]["saldo"] == 88.0
+        assert ris["ferie"]["futuri_pianificati"] == 16.0
+        assert ris["ferie"]["futuri_inclusi"] == 0.0
+
+        # Base PAR: diritto 104, maturato 52, AP iniziale 4, usato AP 4 -> AP restante 0
+        assert ris["par"]["res_ap_netto"] == 0.0
+        assert ris["par"]["ac_usato"] == 0.0
+        assert ris["par"]["ac_restante"] == 52.0
+        assert ris["par"]["futuri_pianificati"] == 12.0
+        assert ris["par"]["futuri_inclusi"] == 0.0
+
+    def test_includi_futuri_applica_cascata_ap_poi_ac(self):
+        dm = self._crea_dm_con_futuri()
+        oggi = date(2025, 7, 1)
+        assunzione = date(2018, 1, 1)
+
+        ris = dm.calcola_saldi(assunzione, False, oggi=oggi, includi_futuri=True)
+
+        # Ferie: 16h future (8 personali + 8 calendario). Prima azzerano AP restante (8h), poi 8h su AC.
+        f = ris["ferie"]
+        assert f["futuri_pianificati"] == 16.0
+        assert f["futuri_inclusi"] == 16.0
+        assert f["ap_scalato_totale"] == 16.0
+        assert f["res_ap_netto"] == 0.0
+        assert f["ac_usato"] == 8.0
+        assert f["ac_restante"] == 72.0
+        assert f["saldo"] == 72.0
+        assert f["presunto_fine_anno"] == 152.0
+
+        # PAR: 12h future (4 personali + 8 calendario). AP restante era 0, quindi vanno tutte su AC.
+        p = ris["par"]
+        assert p["futuri_pianificati"] == 12.0
+        assert p["futuri_inclusi"] == 12.0
+        assert p["res_ap_netto"] == 0.0
+        assert p["ac_usato"] == 12.0
+        assert p["ac_restante"] == 40.0
+        assert p["saldo"] == 40.0
+        assert p["presunto_fine_anno"] == 92.0
+
+    def test_regole_2027_invariate_con_toggle_futuri(self):
+        dm = DataManager()
+        dm.res_ap_ferie = 10.0
+        dm.res_ap_par = 16.0
+        dm.storico_assenze.append({"data": create_mock_qdate(2027, 8, 20), "tipo": config.TIPO_PAR, "ore": 8.0})
+        oggi = date(2027, 6, 1)
+        assunzione = date(2005, 1, 1)
+
+        ris_off = dm.calcola_saldi(assunzione, False, oggi=oggi, includi_futuri=False)
+        ris_on = dm.calcola_saldi(assunzione, False, oggi=oggi, includi_futuri=True)
+
+        # Diritto e maturato 2027 restano identici (PAR 144h, maturato 60h su 5 mesi chiusi)
+        assert ris_off["ferie"]["diritto"] == 160.0
+        assert ris_off["par"]["diritto"] == 144.0
+        assert ris_on["ferie"]["diritto"] == 160.0
+        assert ris_on["par"]["diritto"] == 144.0
+        assert ris_on["par"]["maturato"] == 60.0
+        # Le 8h future PAR vengono scalate da AP restante (16 -> 8), AC resta intatto
+        assert ris_on["par"]["res_ap_netto"] == 8.0
+        assert ris_on["par"]["ac_usato"] == 0.0
+        assert ris_on["par"]["ac_restante"] == 60.0
+
+    def test_report_html_rispetta_stato_toggle_futuri(self):
+        import report
+        dm = self._crea_dm_con_futuri()
+        oggi = date(2025, 7, 1)
+        assunzione = date(2018, 1, 1)
+
+        ris_off = dm.calcola_saldi(assunzione, False, oggi=oggi, includi_futuri=False)
+        html_off = report.build_report_html(
+            "2.8.1", "Mario Rossi", "123", "01/01/2018",
+            ris_off["ferie"], ris_off["par"], [], includi_futuri=False,
+        )
+        assert "assenze future a calendario e non escluse dal prospetto" in html_off
+        assert "FUTURI INCLUSI (calendario e non):" not in html_off
+
+        ris_on = dm.calcola_saldi(assunzione, False, oggi=oggi, includi_futuri=True)
+        html_on = report.build_report_html(
+            "2.8.1", "Mario Rossi", "123", "01/01/2018",
+            ris_on["ferie"], ris_on["par"], [], includi_futuri=True,
+        )
+        assert "FUTURI INCLUSI (calendario e non):" in html_on
+        assert "Ferie 16 h | PAR 12 h" in html_on

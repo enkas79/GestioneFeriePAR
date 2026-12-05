@@ -12,24 +12,39 @@ import utils
 
 # Colonne della tabella "Saldi" condivise fra la UI e il report PDF.
 COLONNE_SALDI = (
-    "Tipo", "Diritto annuo", "Residuo AP iniziale", "AP usato totale",
-    "Maturato ad oggi", "Usato totale", "Residuo AP rimasto",
-    "Disponibili oggi", "Presunto fine anno",
+    "Tipo",
+    "Diritto annuo",
+    "AP Iniziale",
+    "AP Usato",
+    "AP Restante",
+    "AC Maturato",
+    "AC Usato",
+    "AC Restante",
+    "Disponibili oggi",
+    "Presunto fine anno",
 )
 
 
 def riga_saldo_html(label: str, r: Dict[str, float]) -> str:
     """Costruisce la riga <tr> della tabella saldi per il report PDF (FERIE o PAR)."""
+    ac_usato = r.get(
+        'ac_usato',
+        max(0.0, r.get('goduto_tot', 0.0) - r.get('ap_scalato_anno_corrente', 0.0)),
+    )
+    ac_restante = r.get('ac_restante', r.get('maturato_netto', 0.0))
+    ap_iniziale = r.get('res_ap_iniziale', r.get('res_ap', 0))
+    ap_usato = r.get('ap_scalato_totale', r.get('ap_scalato_anno_precedente', 0))
     return (
-        f"<tr><td><b>{html.escape(label)}</b></td>"
+        f"<tr><td class='tipo'><b>{html.escape(label)}</b></td>"
         f"<td>{utils.format_ore_decimali(r.get('diritto', 0))}</td>"
-        f"<td>{utils.format_ore_decimali(r.get('res_ap_iniziale', r.get('res_ap', 0)))}</td>"
-        f"<td>{utils.format_ore_decimali(r.get('ap_scalato_totale', r.get('ap_scalato_anno_precedente', 0)))}</td>"
-        f"<td>{utils.format_ore_decimali(r.get('maturato', 0))}</td>"
-        f"<td>{utils.format_ore_decimali(r.get('goduto_tot', 0))}</td>"
-        f"<td>{utils.format_ore_decimali(r.get('res_ap_netto', 0))}</td>"
-        f"<td class='s'>{utils.format_ore_decimali(r.get('saldo', 0))}</td>"
-        f"<td>{utils.format_ore_decimali(r.get('presunto_fine_anno', 0))}</td></tr>"
+        f"<td class='ap grp-start'>{utils.format_ore_decimali(ap_iniziale)}</td>"
+        f"<td class='ap'>{utils.format_ore_decimali(ap_usato)}</td>"
+        f"<td class='ap'>{utils.format_ore_decimali(r.get('res_ap_netto', 0))}</td>"
+        f"<td class='ac grp-start'>{utils.format_ore_decimali(r.get('maturato', 0))}</td>"
+        f"<td class='ac'>{utils.format_ore_decimali(ac_usato)}</td>"
+        f"<td class='ac'>{utils.format_ore_decimali(ac_restante)}</td>"
+        f"<td class='s tot grp-start'>{utils.format_ore_decimali(r.get('saldo', 0))}</td>"
+        f"<td class='presunto'>{utils.format_ore_decimali(r.get('presunto_fine_anno', 0))}</td></tr>"
     )
 
 
@@ -53,6 +68,7 @@ def build_report_html(
     risultato_ferie: Dict[str, float],
     risultato_par: Dict[str, float],
     righe_storico: List[Tuple[str, str, str, str]],
+    includi_futuri: bool = False,
 ) -> str:
     """Costruisce il documento HTML completo del report PDF (anagrafica, saldi, storico).
 
@@ -64,15 +80,39 @@ def build_report_html(
         storico_rows.append('<tr><td colspan="4">Nessuna assenza registrata.</td></tr>')
     storico_html = "\n".join(storico_rows)
 
+    if includi_futuri:
+        fut_f = utils.format_ore_decimali(risultato_ferie.get("futuri_inclusi", 0.0))
+        fut_p = utils.format_ore_decimali(risultato_par.get("futuri_inclusi", 0.0))
+        stato_futuri_html = (
+            "<div class='badge-futuri'><b>FUTURI INCLUSI (calendario e non):</b> "
+            f"calcolo al netto delle pianificazioni future (Ferie {fut_f} | PAR {fut_p}), "
+            "scalate in cascata prima su AP Restante e poi su AC Restante.</div>"
+        )
+    else:
+        stato_futuri_html = (
+            "<p><b>Modalità calcolo:</b> stato attuale "
+            "(assenze future a calendario e non escluse dal prospetto).</p>"
+        )
+
     return f"""<html><head><style>
         body{{font-family:Arial,sans-serif;font-size:11pt;}}
         h1{{color:#0078d7;font-size:18pt;}}
         h3{{font-size:13pt;margin-top:15pt;margin-bottom:5pt;}}
         p{{font-size:11pt;margin-top:2pt;margin-bottom:2pt;}}
         table{{width:100%;border-collapse:collapse;margin-top:10pt;}}
-        th,td{{border:1px solid #ccc;padding:6pt;text-align:center;font-size:10pt;}}
+        th,td{{border:1px solid #ccc;padding:6pt;text-align:center;font-size:9.5pt;}}
         th{{background-color:#f2f2f2;}}
+        th.ap,td.ap{{background-color:#fffaf0;}}
+        th.ac,td.ac{{background-color:#f0f7ff;}}
+        td.tipo{{background-color:#edf2f7;}}
+        td.tot{{background-color:#e8f7ee;color:#1f7a3a;}}
+        td.presunto{{background-color:#f3f4f6;font-weight:bold;}}
+        .grp-start{{border-left:2px solid #94a3b8;}}
         .s{{font-weight:bold;}}
+        .badge-futuri{{background-color:#fef3c7;color:#92400e;border:1px solid #f59e0b;
+                       padding:6pt 10pt;margin-top:6pt;font-size:9.5pt;}}
+        .legenda{{background-color:#f8fafc;border:1px solid #d7dde6;padding:7pt 10pt;
+                 margin-top:8pt;font-size:9pt;color:#334155;line-height:1.45;}}
         .small{{font-size:9pt;color:#555;}}
     </style></head><body>
         <h1>Report Ferie e PAR</h1>
@@ -83,13 +123,33 @@ def build_report_html(
         <p><b>Data Assunzione:</b> {html.escape(data_assunzione_display)}</p>
         <br><h3>Dettaglio saldi</h3>
         <p><b>Nota:</b> valori espressi in ore decimali. 3,5 h = 3 ore e mezza.</p>
-        <p><b>Programmazione:</b> le assenze personali future sono scalate prima dal Residuo AP;
-           le date collettive restano scalate dai saldi dell'anno di competenza.</p>
+        {stato_futuri_html}
         <table>
-            <tr>{"".join(f"<th>{c}</th>" for c in COLONNE_SALDI)}</tr>
+            <tr>
+                <th>{COLONNE_SALDI[0]}</th>
+                <th>{COLONNE_SALDI[1]}</th>
+                <th class='ap grp-start'>{COLONNE_SALDI[2]}</th>
+                <th class='ap'>{COLONNE_SALDI[3]}</th>
+                <th class='ap'>{COLONNE_SALDI[4]}</th>
+                <th class='ac grp-start'>{COLONNE_SALDI[5]}</th>
+                <th class='ac'>{COLONNE_SALDI[6]}</th>
+                <th class='ac'>{COLONNE_SALDI[7]}</th>
+                <th class='grp-start'>{COLONNE_SALDI[8]}</th>
+                <th>{COLONNE_SALDI[9]}</th>
+            </tr>
             {riga_saldo_html("FERIE", risultato_ferie)}
             {riga_saldo_html("PAR", risultato_par)}
         </table>
+        <div class='legenda'>
+            <b>Come si leggono i conti:</b><br>
+            &bull; <b>AP:</b> AP Restante = AP Iniziale &minus; AP Usato<br>
+            &bull; <b>AC:</b> AC Usato = Ferie/PAR a calendario AC + eventuali ore scalate su AC dopo
+              esaurimento AP &nbsp;|&nbsp; AC Restante = AC Maturato &minus; AC Usato<br>
+            &bull; <b>Totali:</b> Disponibili oggi = AP Restante + AC Restante &nbsp;|&nbsp;
+              Presunto fine anno = AP Restante + Diritto annuo &minus; AC Usato<br>
+            &bull; <b>Toggle futuri:</b> se attivo, include ferie/PAR futuri (a calendario e non),
+              scalati prima su AP Restante e poi su AC Restante.
+        </div>
 
         <br><h3>Storico utilizzi completo</h3>
         <table>
@@ -228,16 +288,26 @@ def build_guida_html(app_version: str) -> str:
                 se attivo); base PAR: 104h. Fino al 31/12/2026 i bonus anzianità (+8h oltre 10 anni, +40h
                 oltre 18 anni) confluiscono nelle Ferie; dal 01/01/2027 confluiscono nei PAR (104h / 112h /
                 144h), lasciando invariati i residui maturati entro il 31/12/2026.</li>
-            <li><b>Residuo AP iniziale:</b> Residuo Anno Precedente inserito manualmente o importato da
+            <li><b>AP Iniziale:</b> Residuo Anno Precedente inserito manualmente o importato da
                 busta paga.</li>
-            <li><b>AP usato totale:</b> Ore di Residuo AP già consumate, comprese le assenze personali
-                future programmate che prenotano il Residuo AP prima del maturato corrente.</li>
-            <li><b>Maturato ad oggi:</b> Ore maturate nell'anno corrente.</li>
-            <li><b>Usato totale:</b> Ore totali utilizzate (normali + calendario).</li>
-            <li><b>Residuo AP rimasto:</b> Residuo AP ancora disponibile.</li>
-            <li><b>Disponibili oggi:</b> Ore totali disponibili (Residuo AP + Maturato).</li>
-            <li><b>Presunto fine anno:</b> Stima delle ore disponibili a fine anno.</li>
+            <li><b>AP Usato:</b> Ore di Residuo AP già consumate.</li>
+            <li><b>AP Restante:</b> Residuo AP ancora disponibile (<code>AP Iniziale &minus; AP Usato</code>).</li>
+            <li><b>AC Maturato:</b> Ore maturate nell'anno corrente sui mesi chiusi.</li>
+            <li><b>AC Usato:</b> Ferie/PAR a calendario AC + eventuali ore scalate su AC dopo
+                l'esaurimento di AP.</li>
+            <li><b>AC Restante:</b> Ore residue maturate nell'anno corrente
+                (<code>AC Maturato &minus; AC Usato</code>).</li>
+            <li><b>Disponibili oggi:</b> Ore totali disponibili ad oggi
+                (<code>AP Restante + AC Restante</code>).</li>
+            <li><b>Presunto fine anno:</b> Stima a fine anno
+                (<code>AP Restante + Diritto annuo &minus; AC Usato</code>).</li>
         </ul>
+        <div class="tip">
+            <b>Toggle futuri:</b> L'opzione <i>"Includi ferie/PAR futuri (calendario e non)"</i>
+            è disattivata all'avvio per mostrare la situazione attuale; attivandola, include le
+            assenze future pianificate (a calendario e non) scalandole prima su AP Restante e poi
+            su AC Restante.
+        </div>
         <div class="tip">
             <b>Metodo di calcolo:</b> Il programma usa un algoritmo <b>FIFO avanzato</b> che scala
             prima il Residuo AP e poi il Maturato corrente.
