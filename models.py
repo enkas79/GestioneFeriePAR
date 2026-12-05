@@ -765,27 +765,39 @@ class CalcolatoreLogica:
     ) -> Tuple[float, float]:
         """Calcola i diritti annui maturabili per Ferie e PAR basandosi sull'anzianità.
 
+        Fino al 31/12/2026 le ore aggiuntive per anzianità (+8h oltre 10 anni, +40h
+        oltre 18 anni) spettano nelle Ferie. Dal 01/01/2027 confluiscono nei PAR
+        (104h / 112h / 144h), lasciando le Ferie base a 160h (+8h S. Patrono se attivo).
+
         Args:
             d_ass (date): Data di assunzione.
-            includi_patrono (bool): Se includere il S. Patrono (+8h).
-            data_riferimento (date, optional): Data usata per il calcolo dell'anzianità.
-                Default: date.today(). Utile per test deterministici.
+            includi_patrono (bool): Se includere il S. Patrono (+8h sulle Ferie).
+            data_riferimento (date, optional): Data usata per il calcolo dell'anzianità
+                e per stabilire il regime applicabile. Default: date.today().
         """
         if data_riferimento is None:
             data_riferimento = date.today()
         limite_disc = date(*config.DATA_LIMITE_ANZIANITA)
         start_anz = date(*config.DATA_PARTENZA_ANZIANITA) if d_ass <= limite_disc else d_ass
-        anni_ferie = (data_riferimento - start_anz).days / 365.25
+        anni_anzianita = (data_riferimento - start_anz).days / 365.25
+
+        bonus_anzianita = 0.0
+        if anni_anzianita > config.SOGLIA_ANZIANITA_18:
+            bonus_anzianita = config.BONUS_ANZIANITA_18
+        elif anni_anzianita > config.SOGLIA_ANZIANITA_10:
+            bonus_anzianita = config.BONUS_ANZIANITA_10
 
         spettanza_ferie = config.SPETTANZA_BASE_FERIE
-        if anni_ferie > config.SOGLIA_ANZIANITA_18:
-            spettanza_ferie += config.BONUS_FERIE_ANZIANITA_18
-        elif anni_ferie > config.SOGLIA_ANZIANITA_10:
-            spettanza_ferie += config.BONUS_FERIE_ANZIANITA_10
+        spettanza_par = config.SPETTANZA_BASE_PAR
+
+        if data_riferimento >= date(*config.DATA_ENTRATA_VIGORE_PAR_ANZIANITA):
+            spettanza_par += bonus_anzianita
+        else:
+            spettanza_ferie += bonus_anzianita
+
         if includi_patrono:
             spettanza_ferie += config.BONUS_PATRONO
 
-        spettanza_par = config.SPETTANZA_BASE_PAR
         return spettanza_ferie, spettanza_par
 
     @staticmethod

@@ -224,7 +224,10 @@ def build_guida_html(app_version: str) -> str:
             Visualizza i saldi aggiornati di Ferie e PAR in tempo reale.
         </p>
         <ul>
-            <li><b>Diritto annuo:</b> Ore totali maturabili in un anno (160h + bonus anzianità).</li>
+            <li><b>Diritto annuo:</b> Ore totali maturabili in un anno. Base Ferie: 160h (+8h S. Patrono
+                se attivo); base PAR: 104h. Fino al 31/12/2026 i bonus anzianità (+8h oltre 10 anni, +40h
+                oltre 18 anni) confluiscono nelle Ferie; dal 01/01/2027 confluiscono nei PAR (104h / 112h /
+                144h), lasciando invariati i residui maturati entro il 31/12/2026.</li>
             <li><b>Residuo AP iniziale:</b> Residuo Anno Precedente inserito manualmente o importato da
                 busta paga.</li>
             <li><b>AP usato totale:</b> Ore di Residuo AP già consumate, comprese le assenze personali

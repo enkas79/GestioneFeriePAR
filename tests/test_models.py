@@ -55,32 +55,40 @@ class TestCalcolatoreLogica:
         assert mesi == 3
 
     def test_calcola_spettanze_senza_patrono(self, sample_assunzione):
-        """Test calcolo spettanze senza S. Patrono."""
-        sp_ferie, sp_par = CalcolatoreLogica.calcola_spettanze(sample_assunzione, False)
+        """Test calcolo spettanze senza S. Patrono (fino al 31/12/2026)."""
+        sp_ferie, sp_par = CalcolatoreLogica.calcola_spettanze(
+            sample_assunzione, False, data_riferimento=date(2026, 12, 31)
+        )
         # Dipendente assunto nel 2018: 160h ferie + 104h PAR (nessun bonus anzianità)
         assert sp_ferie == 160.0
         assert sp_par == 104.0
 
     def test_calcola_spettanze_con_patrono(self, sample_assunzione):
-        """Test calcolo spettanze con S. Patrono."""
-        sp_ferie, sp_par = CalcolatoreLogica.calcola_spettanze(sample_assunzione, True)
+        """Test calcolo spettanze con S. Patrono (fino al 31/12/2026)."""
+        sp_ferie, sp_par = CalcolatoreLogica.calcola_spettanze(
+            sample_assunzione, True, data_riferimento=date(2026, 12, 31)
+        )
         # Dipendente assunto nel 2018: 160h ferie + 8h patrono + 104h PAR
         assert sp_ferie == 168.0
         assert sp_par == 104.0
 
     def test_calcola_spettanze_anzianita_10_anni(self):
-        """Test calcolo spettanze con anzianità >10 anni."""
+        """Test calcolo spettanze con anzianità >10 anni fino al 31/12/2026."""
         assunzione = date(2010, 1, 1)
-        sp_ferie, sp_par = CalcolatoreLogica.calcola_spettanze(assunzione, False)
-        # +8h per anzianità >10 anni
+        sp_ferie, sp_par = CalcolatoreLogica.calcola_spettanze(
+            assunzione, False, data_riferimento=date(2026, 12, 31)
+        )
+        # +8h nelle Ferie per anzianità >10 anni
         assert sp_ferie == 168.0
         assert sp_par == 104.0
 
     def test_calcola_spettanze_anzianita_18_anni(self):
-        """Test calcolo spettanze con anzianità >18 anni."""
+        """Test calcolo spettanze con anzianità >18 anni fino al 31/12/2026."""
         assunzione = date(2000, 1, 1)
-        sp_ferie, sp_par = CalcolatoreLogica.calcola_spettanze(assunzione, False)
-        # +40h per anzianità >18 anni
+        sp_ferie, sp_par = CalcolatoreLogica.calcola_spettanze(
+            assunzione, False, data_riferimento=date(2026, 12, 31)
+        )
+        # +40h nelle Ferie per anzianità >18 anni
         assert sp_ferie == 200.0
         assert sp_par == 104.0
 
@@ -399,7 +407,7 @@ class TestUpdateManagerParseVersion:
 
 
 class TestCalcolatoreLogicaDataRiferimento:
-    """Test deterministici per calcola_spettanze con data_riferimento."""
+    """Test deterministici per calcola_spettanze con data_riferimento (pre e post 01/01/2027)."""
 
     def test_spettanze_con_data_riferimento_fissa(self):
         from datetime import date as _date
@@ -411,11 +419,74 @@ class TestCalcolatoreLogicaDataRiferimento:
 
     def test_spettanze_18_anni_con_data_riferimento(self):
         from datetime import date as _date
-        # Anzianita' misurata dal 1/1/2008: al 2030 sono 22 anni -> bonus 40h
-        sp_f, _ = CalcolatoreLogica.calcola_spettanze(
+        # Anzianita' misurata dal 1/1/2008: al 2030 sono 22 anni -> dal 2027 i +40h sono nei PAR
+        sp_f, sp_p = CalcolatoreLogica.calcola_spettanze(
             _date(2000, 1, 1), False, data_riferimento=_date(2030, 1, 1)
         )
-        assert sp_f == 200.0
+        assert sp_f == 160.0
+        assert sp_p == 144.0
+
+    def test_spettanze_2027_meno_10_anni(self):
+        from datetime import date as _date
+        # Assunto nel 2020 -> al 01/01/2027 ha ~7 anni (<10)
+        sp_f, sp_p = CalcolatoreLogica.calcola_spettanze(
+            _date(2020, 1, 1), False, data_riferimento=_date(2027, 1, 1)
+        )
+        assert sp_f == 160.0
+        assert sp_p == 104.0
+
+    def test_spettanze_2027_tra_10_e_18_anni_con_patrono(self):
+        from datetime import date as _date
+        # Assunto nel 2014 -> al 01/01/2027 ha ~13 anni (>10 e <=18)
+        # Il S. Patrono (+8h) resta nelle Ferie; i +8h di anzianità confluiscono nei PAR
+        sp_f, sp_p = CalcolatoreLogica.calcola_spettanze(
+            _date(2014, 1, 1), True, data_riferimento=_date(2027, 1, 1)
+        )
+        assert sp_f == 168.0
+        assert sp_p == 112.0
+
+    def test_spettanze_2027_oltre_18_anni_con_patrono(self):
+        from datetime import date as _date
+        # In forza al 31/12/2007: anzianità dal 01/01/2008 -> al 01/01/2027 è >18 anni
+        sp_f, sp_p = CalcolatoreLogica.calcola_spettanze(
+            _date(2005, 6, 1), True, data_riferimento=_date(2027, 1, 1)
+        )
+        assert sp_f == 168.0
+        assert sp_p == 144.0
+
+    def test_spettanze_2027_soglia_esatta_10_anni(self):
+        from datetime import date as _date
+        # Esattamente 10 anni (<= 10) resta nella fascia 104h; superati i 10 anni passa a 112h
+        sp_f_eq, sp_p_eq = CalcolatoreLogica.calcola_spettanze(
+            _date(2017, 1, 1), False, data_riferimento=_date(2027, 1, 1)
+        )
+        assert sp_f_eq == 160.0
+        assert sp_p_eq == 104.0
+
+        sp_f_gt, sp_p_gt = CalcolatoreLogica.calcola_spettanze(
+            _date(2017, 1, 1), False, data_riferimento=_date(2027, 1, 10)
+        )
+        assert sp_f_gt == 160.0
+        assert sp_p_gt == 112.0
+
+    def test_calcola_saldi_2027_mantiene_residui_ap_2026(self):
+        from datetime import date as _date
+        dm = DataManager()
+        dm.res_ap_ferie = 48.0
+        dm.res_ap_par = 16.0
+
+        # Dipendente assunto prima del 2008 con calcolo al 01/06/2027 (5 mesi chiusi)
+        risultati = dm.calcola_saldi(_date(2005, 1, 1), False, oggi=_date(2027, 6, 1))
+
+        assert risultati["ferie"]["diritto"] == 160.0
+        assert risultati["par"]["diritto"] == 144.0
+        # I residui AP maturati entro il 31/12/2026 restano nei rispettivi contatori
+        assert risultati["ferie"]["res_ap_iniziale"] == 48.0
+        assert risultati["ferie"]["res_ap_netto"] == 48.0
+        assert risultati["par"]["res_ap_iniziale"] == 16.0
+        assert risultati["par"]["res_ap_netto"] == 16.0
+        # Maturato su 5 mesi chiusi: 160/12*5 e 144/12*5 = 60.0
+        assert risultati["par"]["maturato"] == 60.0
 
 
 class TestDataManagerExport:

@@ -30,7 +30,7 @@ def _get_app_dir() -> pathlib.Path:
 # --- INFO VERSIONE E AGGIORNAMENTI ---
 # Legge la versione da version.txt per evitare duplicazione.
 # Il fallback deve restare allineato a version.txt (verificato da un test).
-_FALLBACK_APP_VERSION = "2.7.1"
+_FALLBACK_APP_VERSION = "2.8.0"
 try:
     with open(os.path.join(_resource_base(), "version.txt"), "r") as f:
         APP_VERSION = f.read().strip()
@@ -135,6 +135,10 @@ SPETTANZA_BASE_FERIE = 160.0
 SPETTANZA_BASE_PAR = 104.0
 BONUS_FERIE_ANZIANITA_10 = 8.0
 BONUS_FERIE_ANZIANITA_18 = 40.0
+# Dal 01/01/2027 le ore aggiuntive per anzianita' confluiscono nei PAR
+BONUS_ANZIANITA_10 = BONUS_FERIE_ANZIANITA_10
+BONUS_ANZIANITA_18 = BONUS_FERIE_ANZIANITA_18
+DATA_ENTRATA_VIGORE_PAR_ANZIANITA = (2027, 1, 1)
 BONUS_PATRONO = 8.0
 SOGLIA_ANZIANITA_10 = 10.0
 SOGLIA_ANZIANITA_18 = 18.0
