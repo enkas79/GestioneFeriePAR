@@ -19,6 +19,14 @@ def main() -> None:
     """Entry point dell'applicazione (usato anche dallo script gui_scripts di setup.py)."""
     app = QApplication(sys.argv)
     theme.configura_applicazione(app)
+
+    def _log_unhandled_exception(exc_type, exc_value, exc_tb) -> None:
+        config.logger.critical(
+            "Eccezione non gestita nella GUI:",
+            exc_info=(exc_type, exc_value, exc_tb),
+        )
+
+    sys.excepthook = _log_unhandled_exception
     try:
         if config.ICON_PATH:
             app.setWindowIcon(QIcon(config.ICON_PATH))

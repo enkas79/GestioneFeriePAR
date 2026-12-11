@@ -254,6 +254,29 @@ class TestCalcolatoreFeriePAR:
         window.btn_toggle_legenda.click()
         assert window.box_legenda.isHidden() is False
 
+    def test_notifica_aggiornamento_senza_crash(self, qtbot):
+        """Verifica che la notifica di aggiornamento in PyQt6 non sollevi AttributeError su setButtonText."""
+        from PyQt6.QtWidgets import QMessageBox
+        from ui import CalcolatoreFeriePAR
+
+        window = CalcolatoreFeriePAR()
+        qtbot.addWidget(window)
+
+        captured = {}
+
+        def fake_exec(msg_box):
+            btn_yes = msg_box.button(QMessageBox.StandardButton.Yes)
+            btn_no = msg_box.button(QMessageBox.StandardButton.No)
+            captured["yes"] = btn_yes.text() if btn_yes is not None else None
+            captured["no"] = btn_no.text() if btn_no is not None else None
+            return int(QMessageBox.StandardButton.No)
+
+        with patch.object(QMessageBox, "exec", fake_exec):
+            window._on_update_check_finito(True, "v9.9.9", "https://example.com")
+
+        assert captured["yes"] == "Scarica Ora"
+        assert captured["no"] == "Più Tardi"
+
 
 @pytest.mark.skipif(not (HAS_PYQT6 and HAS_PYTEST_QT), reason="Richiede PyQt6 e pytest-qt")
 class TestDialog:

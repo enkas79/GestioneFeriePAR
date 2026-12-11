@@ -78,23 +78,24 @@ class _UpdateWorker(QObject):
     """Esegue il controllo aggiornamenti in un thread separato dal main thread GUI."""
     finito = pyqtSignal(bool, str, str)
 
-    def __init__(self) -> None:
+    def __init__(self, thread_parent: Optional[QObject] = None) -> None:
         super().__init__()
-        self.thread = QThread()
-        self.moveToThread(self.thread)
-        self.thread.started.connect(self._esegui)
-        self.finito.connect(self._ferma_thread)
+        self._worker_thread = QThread(thread_parent)
+        self.moveToThread(self._worker_thread)
+        self._worker_thread.started.connect(self._esegui)
+        self.finito.connect(self._worker_thread.quit)
 
     def avvia(self) -> None:
-        self.thread.start()
+        self._worker_thread.start()
 
     def _esegui(self) -> None:
         has_update, latest_ver, url = UpdateManager.check_for_updates()
         self.finito.emit(has_update, latest_ver, url)
 
-    def _ferma_thread(self) -> None:
-        self.thread.quit()
-        self.thread.wait()
+    def ferma(self) -> None:
+        if self._worker_thread.isRunning():
+            self._worker_thread.quit()
+            self._worker_thread.wait(2000)
 
 
 class CalcolatoreFeriePAR(QMainWindow):
@@ -117,6 +118,8 @@ class CalcolatoreFeriePAR(QMainWindow):
 
         self._ultimo_calc_ferie: Dict[str, float] = {}
         self._ultimo_calc_par: Dict[str, float] = {}
+        self._update_worker: Optional[_UpdateWorker] = None
+        self._timer_update: Optional[QTimer] = None
 
         self._applica_stile()
         self.crea_menu_bar()
@@ -144,6 +147,14 @@ class CalcolatoreFeriePAR(QMainWindow):
         self._popola_ui_da_dm()
         self.calcola()
 
+    def closeEvent(self, event) -> None:
+        """Arresta in sicurezza timer e thread di aggiornamento alla chiusura."""
+        if self._timer_update is not None:
+            self._timer_update.stop()
+        if self._update_worker is not None:
+            self._update_worker.ferma()
+        super().closeEvent(event)
+
     def _is_file_encrypted(self, file_path: str) -> bool:
         """Verifica se un file è cifrato."""
         try:
@@ -166,18 +177,24 @@ class CalcolatoreFeriePAR(QMainWindow):
 
     def _check_updates_on_startup(self) -> None:
         """Controlla aggiornamenti all'avvio in background (thread separato) e mostra notifica se disponibile."""
-        from PyQt6.QtCore import QTimer
-
-        def avvia_worker():
+        def avvia_worker() -> None:
             try:
-                self._update_worker = _UpdateWorker()
-                self._update_worker.finito.connect(self._on_update_check_finito)
+                if self._update_worker is not None:
+                    self._update_worker.ferma()
+                self._update_worker = _UpdateWorker(self)
+                self._update_worker.finito.connect(
+                    self._on_update_check_finito, Qt.ConnectionType.QueuedConnection
+                )
                 self._update_worker.avvia()
             except Exception as e:
                 ui_logger.error(f"Errore controllo aggiornamenti all'avvio: {e}")
 
         # Esegue il controllo dopo 2 secondi per non rallentare l'avvio
-        QTimer.singleShot(2000, avvia_worker)
+        self._timer_update = QTimer(self)
+        self._timer_update.setSingleShot(True)
+        self._timer_update.setInterval(2000)
+        self._timer_update.timeout.connect(avvia_worker)
+        self._timer_update.start()
 
     def _on_update_check_finito(self, has_update: bool, latest_ver: str, url: str) -> None:
         """Callback del worker di aggiornamento: executed nel main thread via segnale."""
@@ -187,26 +204,22 @@ class CalcolatoreFeriePAR(QMainWindow):
 
     def _show_update_notification(self, latest_version: str, url: str) -> None:
         """Mostra una notifica che un aggiornamento è disponibile."""
-        from PyQt6.QtWidgets import QMessageBox
-
-        # Mostra un messaggio non bloccante (usiamo un QMessageBox con pulsante "OK")
-        # Per non disturbare l'utente, usiamo un messaggio informativo
         msg_box = QMessageBox(self)
         msg_box.setWindowTitle("Aggiornamento Disponibile")
         msg_box.setText(f"È disponibile una nuova versione: <b>{latest_version}</b>")
         msg_box.setInformativeText(f"Versione attuale: {config.APP_VERSION}")
         msg_box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         msg_box.setDefaultButton(QMessageBox.StandardButton.Yes)
-        msg_box.setButtonText(QMessageBox.StandardButton.Yes, "Scarica Ora")
-        msg_box.setButtonText(QMessageBox.StandardButton.No, "Più Tardi")
+        btn_yes = msg_box.button(QMessageBox.StandardButton.Yes)
+        if btn_yes is not None:
+            btn_yes.setText("Scarica Ora")
+        btn_no = msg_box.button(QMessageBox.StandardButton.No)
+        if btn_no is not None:
+            btn_no.setText("Più Tardi")
 
-        # Mostra il messaggio
         result = msg_box.exec()
 
         if result == QMessageBox.StandardButton.Yes:
-            # Apre l'URL nel browser
-            from PyQt6.QtGui import QDesktopServices
-            from PyQt6.QtCore import QUrl
             QDesktopServices.openUrl(QUrl(url))
 
     def _richiesti_password_all_avvio(self) -> None:
@@ -295,8 +308,12 @@ class CalcolatoreFeriePAR(QMainWindow):
 
     def controlla_aggiornamenti(self) -> None:
         """Controlla se esiste una versione più recente su GitHub (in thread separato)."""
-        self._update_worker = _UpdateWorker()
-        self._update_worker.finito.connect(self._on_update_manual_finito)
+        if self._update_worker is not None:
+            self._update_worker.ferma()
+        self._update_worker = _UpdateWorker(self)
+        self._update_worker.finito.connect(
+            self._on_update_manual_finito, Qt.ConnectionType.QueuedConnection
+        )
         self._update_worker.avvia()
 
     def _on_update_manual_finito(self, has_update: bool, latest_ver: str, url: str) -> None:
