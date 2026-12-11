@@ -5,7 +5,17 @@ per isolarne il ciclo di vita e semplificarne il testing.
 
 from typing import Callable
 
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QTextEdit, QPushButton, QMessageBox
+from PyQt6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+)
+
+import theme
 
 
 class CalendarioCollettivoDialog(QDialog):
@@ -24,18 +34,47 @@ class CalendarioCollettivoDialog(QDialog):
         self._on_analizza = on_analizza
 
         self.setWindowTitle("Imposta Giorni Collettivi")
-        self.resize(650, 450)
-        lay = QVBoxLayout(self)
+        self.resize(650, 460)
+        theme.applica_tema(self)
 
-        lay.addWidget(QLabel("Incolla qui le righe estratte dalla mail ufficiale aziendale.\n"))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(12)
+
+        lbl_titolo = QLabel("Calendario chiusure aziendali")
+        lbl_titolo.setProperty("role", "section-title")
+        lay.addWidget(lbl_titolo)
+
+        lbl_desc = QLabel(
+            "Incolla qui il testo della mail aziendale. "
+            "Il sistema riconosce automaticamente date singole, intervalli e tipi FERIE / PAR."
+        )
+        lbl_desc.setProperty("role", "muted")
+        lbl_desc.setWordWrap(True)
+        lay.addWidget(lbl_desc)
 
         self.txt_edit = QTextEdit()
+        self.txt_edit.setPlaceholderText(
+            "Esempio:\nFerie collettive dal 10 al 14 agosto 2026\nPAR collettivi il 24 dicembre 2026"
+        )
         self.txt_edit.setPlainText(testo_iniziale)
         lay.addWidget(self.txt_edit)
 
+        hbox_btn = QHBoxLayout()
+        hbox_btn.setSpacing(8)
+        hbox_btn.addStretch()
+
+        btn_annulla = QPushButton("Annulla")
+        btn_annulla.setProperty("variant", "secondary")
+        btn_annulla.clicked.connect(self.reject)
+
         btn_salva = QPushButton("Analizza e Salva Date")
+        btn_salva.setProperty("variant", "primary")
         btn_salva.clicked.connect(self._on_salva)
-        lay.addWidget(btn_salva)
+
+        hbox_btn.addWidget(btn_annulla)
+        hbox_btn.addWidget(btn_salva)
+        lay.addLayout(hbox_btn)
 
     def _on_salva(self) -> None:
         testo = self.txt_edit.toPlainText()

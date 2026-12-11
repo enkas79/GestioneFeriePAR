@@ -62,6 +62,13 @@ class TestCalcolatoreFeriePAR:
         assert hasattr(window, 'bar_par')
         assert hasattr(window, 'check_includi_futuri')
         assert hasattr(window, 'lbl_badge_futuri')
+        assert hasattr(window, 'lbl_kpi_ferie_valore')
+        assert hasattr(window, 'lbl_kpi_par_valore')
+        assert hasattr(window, 'combo_filtro_tipo')
+        assert hasattr(window, 'lbl_riepilogo_storico')
+        assert hasattr(window, 'btn_toggle_legenda')
+        assert hasattr(window, 'lbl_stato_salvataggio')
+        assert hasattr(window, 'btn_import')
         assert window.check_includi_futuri.isChecked() is False
         assert window.lbl_badge_futuri.isHidden() is True
 
@@ -187,6 +194,7 @@ class TestCalcolatoreFeriePAR:
             assert window.tab_saldi.item(0, 4).text() == "8 h"
             assert window.tab_saldi.item(0, 6).text() == "0 h"
             assert window.tab_saldi.item(0, 8).text() == "88 h"
+            assert window.lbl_kpi_ferie_valore.text() == "88 h"
             assert window.bar_ferie.format() == "88 h disponibili"
             bar_ferie_base = window.bar_ferie.value()
             bar_par_base = window.bar_par.value()
@@ -200,9 +208,12 @@ class TestCalcolatoreFeriePAR:
             assert window.tab_saldi.item(0, 6).text() == "8 h"
             assert window.tab_saldi.item(0, 8).text() == "72 h"
             assert window.tab_saldi.item(0, 9).text() == "152 h"
+            assert window.lbl_kpi_ferie_valore.text() == "72 h"
+            assert "152 h" in window.lbl_kpi_ferie_presunto.text()
             assert window.bar_ferie.format() == "72 h disponibili"
             assert window.bar_ferie.value() < bar_ferie_base
             assert window.tab_saldi.item(1, 6).text() == "4 h"
+            assert window.lbl_kpi_par_valore.text() == "48 h"
             assert window.bar_par.format() == "48 h disponibili"
             assert window.bar_par.value() < bar_par_base
 
@@ -210,8 +221,38 @@ class TestCalcolatoreFeriePAR:
             window.check_includi_futuri.setChecked(False)
             assert window.lbl_badge_futuri.isHidden() is True
             assert window.tab_saldi.item(0, 8).text() == "88 h"
+            assert window.lbl_kpi_ferie_valore.text() == "88 h"
             assert window.bar_ferie.format() == "88 h disponibili"
             assert window.bar_ferie.value() == bar_ferie_base
+
+    def test_kpi_legenda_e_filtro_storico(self, qtbot):
+        """Test legenda collassabile, filtro tipo nello storico e riepilogo ore."""
+        from ui import CalcolatoreFeriePAR
+        from PyQt6.QtCore import QDate
+
+        window = CalcolatoreFeriePAR()
+        qtbot.addWidget(window)
+
+        window.dm.calendario.aggiorna_da_testo("")
+        window.dm.storico_assenze = [
+            {"data": QDate(2025, 3, 10), "tipo": config.TIPO_FERIE, "ore": 8.0},
+            {"data": QDate(2025, 4, 15), "tipo": config.TIPO_PAR, "ore": 4.0},
+        ]
+        window._aggiorna_combo_anni()
+        window.aggiorna_tabella_storico()
+
+        assert window.tab_storico.rowCount() == 2
+        assert "2 righe · 12 h" in window.lbl_riepilogo_storico.text()
+
+        window.combo_filtro_tipo.setCurrentText(config.TIPO_PAR)
+        assert window.tab_storico.rowCount() == 1
+        assert "1 riga · 4 h" in window.lbl_riepilogo_storico.text()
+
+        assert window.box_legenda.isHidden() is False
+        window.btn_toggle_legenda.click()
+        assert window.box_legenda.isHidden() is True
+        window.btn_toggle_legenda.click()
+        assert window.box_legenda.isHidden() is False
 
 
 @pytest.mark.skipif(not (HAS_PYQT6 and HAS_PYTEST_QT), reason="Richiede PyQt6 e pytest-qt")

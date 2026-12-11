@@ -9,13 +9,16 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtGui import QIcon
 
 import config
+import theme
 
 # Importa l'interfaccia utente dal modulo dedicato
 from ui import CalcolatoreFeriePAR
 
+
 def main() -> None:
     """Entry point dell'applicazione (usato anche dallo script gui_scripts di setup.py)."""
     app = QApplication(sys.argv)
+    theme.configura_applicazione(app)
     try:
         if config.ICON_PATH:
             app.setWindowIcon(QIcon(config.ICON_PATH))

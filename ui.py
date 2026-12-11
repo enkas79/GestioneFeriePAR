@@ -10,12 +10,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout,
                              QHBoxLayout, QLabel, QDateEdit, QDoubleSpinBox,
-                             QCheckBox, QPushButton, QGroupBox, QTableWidget,
+                             QCheckBox, QPushButton, QTableWidget,
                              QTableWidgetItem, QHeaderView, QComboBox, QMessageBox,
                              QAbstractItemView, QLineEdit, QFileDialog, QInputDialog,
                              QGridLayout, QDialog, QTextBrowser,
                              QDialogButtonBox, QProgressBar, QProgressDialog,
-                             QFrame, QStyledItemDelegate)
+                             QFrame, QStyledItemDelegate, QSizePolicy)
 from PyQt6.QtCore import Qt, QDate, QUrl, QThread, QTimer, pyqtSignal, QObject
 from PyQt6.QtGui import (QFont, QColor, QAction, QTextDocument, QKeySequence,
                          QShortcut, QDesktopServices, QPainter, QPen)
@@ -23,6 +23,7 @@ from PyQt6.QtPrintSupport import QPrinter
 
 import config
 import report
+import theme
 import utils
 from dialogs import CalendarioCollettivoDialog
 from models import (DataManager, BustaPageParser, CalcolatoreLogica,
@@ -35,7 +36,7 @@ ui_logger = logging.getLogger("ui")
 _SALDI_BLOCCO_INIZIO = {2, 5, 8}
 _SALDI_BLOCCO_ACCENTI = {
     2: "#d97706", 3: "#d97706", 4: "#d97706",  # Blocco AP (ambra)
-    5: "#0284c7", 6: "#0284c7", 7: "#0284c7",  # Blocco AC (azzurro)
+    5: "#2563eb", 6: "#2563eb", 7: "#2563eb",  # Blocco AC (blu primario)
     8: "#16a34a", 9: "#475569",                # Blocco Totali (verde / ardesia)
 }
 
@@ -102,13 +103,11 @@ class CalcolatoreFeriePAR(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
 
-        # Il titolo viene ora generato automaticamente tramite config.py
         self.setWindowTitle(f"Gestione Ferie/PAR - Pro v{config.APP_VERSION}")
-
-        self.resize(1100, 750)
+        self.resize(1200, 760)
+        self.setMinimumSize(980, 660)
 
         # Inizializza DataManager senza password (per retrocompatibilità)
-        # La password può essere impostata tramite un dialog all'avvio
         self.dm = DataManager()
         self.parser = BustaPageParser()
         self.calc = CalcolatoreLogica()
@@ -125,25 +124,20 @@ class CalcolatoreFeriePAR(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         self.main_layout = QVBoxLayout(central)
+        self.main_layout.setContentsMargins(16, 12, 16, 16)
+        self.main_layout.setSpacing(12)
 
         self.crea_sezione_anagrafica()
-        self.crea_sezione_inserimento()
         self.crea_sezione_risultati()
-        self.crea_sezione_comandi()
 
         self._registra_shortcuts()
-
-        # Disabilita pulsanti se dipendenze mancano
         self._gestisci_dipendenze_mancanti()
-
-        # Controlla aggiornamenti all'avvio (in background)
         self._check_updates_on_startup()
 
         # Carica i dati e verifica se è necessario chiedere una password
         if not self.dm.carica():
             ui_logger.info("Nessun file di dati esistente. Verrà creato un nuovo database.")
         else:
-            # Se il file è cifrato, chiede la password
             if HAS_CRYPTOGRAPHY and self._is_file_encrypted(config.FILE_DATI):
                 self._richiesti_password_all_avvio()
 
@@ -160,15 +154,11 @@ class CalcolatoreFeriePAR(QMainWindow):
 
     def _gestisci_dipendenze_mancanti(self) -> None:
         """Disabilita i pulsanti che dipendono da librerie non installate."""
-        # Trova il pulsante "Carica Buste Paga" nella sezione anagrafica
-        for child in self.findChildren(QPushButton):
-            if child.text() == "Carica Buste Paga":
-                child.setEnabled(HAS_PYPDF)
-                if not HAS_PYPDF:
-                    child.setToolTip("Installa pypdf per importare PDF: pip install pypdf")
-                break
+        if hasattr(self, "btn_import"):
+            self.btn_import.setEnabled(HAS_PYPDF)
+            if not HAS_PYPDF:
+                self.btn_import.setToolTip("Installa pypdf per importare PDF: pip install pypdf")
 
-        # Logga lo stato delle dipendenze
         if not HAS_PYPDF:
             ui_logger.warning("pypdf non installato. Il pulsante 'Carica Buste Paga' è disabilitato.")
         if not HAS_CRYPTOGRAPHY:
@@ -250,96 +240,8 @@ class CalcolatoreFeriePAR(QMainWindow):
                 self.dm = DataManager()
 
     def _applica_stile(self) -> None:
-        self.setStyleSheet("""
-            QMainWindow { background-color: #f4f4f4; }
-            QDialog { background-color: #f4f4f4; }
-            QMessageBox { background-color: #f4f4f4; }
-            QGroupBox { font-weight: bold; border: 1px solid #aaa; border-radius: 6px;
-                        margin-top: 12px; padding: 15px; background-color: white; }
-            QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color: #333; }
-            QLabel { font-size: 13px; color: #333; }
-            QCheckBox { font-size: 13px; color: #333; }
-            QCheckBox::indicator {
-                width: 15px; height: 15px;
-                border: 1px solid #999; border-radius: 3px;
-                background-color: white; }
-            QCheckBox::indicator:hover { border: 1px solid #0078d7; }
-            QCheckBox::indicator:checked {
-                background-color: #0078d7; border: 1px solid #0078d7; }
-            QCheckBox::indicator:disabled { background-color: #e9ecef; border: 1px solid #ccc; }
-            QLineEdit, QDateEdit, QDoubleSpinBox, QComboBox, QTextEdit {
-                background-color: white; color: #1f2937;
-                padding: 6px; border: 1px solid #ccc; border-radius: 4px;
-                font-size: 13px; min-height: 20px; }
-            QComboBox QAbstractItemView, QCalendarWidget QWidget {
-                background-color: white; color: #1f2937;
-                selection-background-color: #cfe8ff; selection-color: #1f2937; }
-            QPushButton { background-color: #0078d7; color: white; border-radius: 4px;
-                          padding: 8px 15px; font-weight: bold; font-size: 13px; }
-            QPushButton:hover { background-color: #005a9e; }
-            QPushButton#btn_rimuovi  { background-color: #d9534f; }
-            QPushButton#btn_esci     { background-color: #6c757d; }
-            QPushButton#btn_stampa   { background-color: #6610f2; }
-            QPushButton#btn_csv      { background-color: #17a2b8; }
-            QPushButton#btn_edit_res { background-color: #f0ad4e; color: white;
-                                       border: none; font-size: 11px; padding: 4px; }
-            QPushButton#btn_calendario { background-color: #28a745; }
-            QPushButton#btn_calendario:hover { background-color: #218838; }
-            QTableWidget {
-                background-color: white;
-                color: #1f2937;
-                gridline-color: #e3e7ee;
-                font-size: 13px;
-                alternate-background-color: #f8fafc;
-                selection-background-color: #cfe8ff;
-                selection-color: #1f2937;
-                border: 1px solid #d7dde6;
-                border-radius: 6px;
-            }
-            QTableWidget::item { padding: 6px; }
-            QTableWidget#tab_saldi {
-                font-size: 12px;
-                background-color: #ffffff;
-                alternate-background-color: #f6f8fb;
-            }
-            QTableWidget#tab_saldi::item { padding: 6px 4px; }
-            QFrame#box_legenda {
-                background-color: #f8fafc;
-                border: 1px solid #d7dde6;
-                border-radius: 6px;
-            }
-            QLabel#lbl_legenda {
-                font-size: 12px;
-                color: #334155;
-            }
-            QLabel#lbl_badge_futuri {
-                background-color: #fef3c7;
-                color: #92400e;
-                border: 1px solid #f59e0b;
-                border-radius: 4px;
-                padding: 2px 8px;
-                font-size: 11px;
-                font-weight: bold;
-            }
-            QHeaderView {
-                background-color: #eef2f7;
-            }
-            QHeaderView::section {
-                background-color: #eef2f7;
-                padding: 6px;
-                border: 1px solid #d0d7e2;
-                font-weight: bold;
-                color: #263445;
-            }
-            QTableCornerButton::section {
-                background-color: #eef2f7;
-                border: 1px solid #d0d7e2;
-            }
-            QMenuBar { background-color: #e0e0e0; font-size: 14px; }
-            QMenuBar::item:selected { background-color: #ccc; }
-            QProgressBar { border: 1px solid #999; border-radius: 4px; text-align: center;
-                           height: 20px; background-color: #e9ecef; }
-        """)
+        """Applica il foglio di stile centralizzato definito in theme.py."""
+        theme.applica_tema(self)
 
     def _registra_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self.azione_salva_manuale)
@@ -494,62 +396,101 @@ class CalcolatoreFeriePAR(QMainWindow):
         QMessageBox.information(self, "Database caricato", f"Database caricato correttamente:\n{path}")
 
     def crea_sezione_anagrafica(self) -> None:
-        group = QGroupBox("1. Anagrafica Dipendente")
-        grid = QGridLayout()
-        grid.setSpacing(10)
-        grid.setContentsMargins(10, 15, 10, 10)
+        card = QFrame()
+        card.setProperty("card", "true")
+        vbox = QVBoxLayout(card)
+        vbox.setContentsMargins(16, 12, 16, 12)
+        vbox.setSpacing(10)
 
         self._timer_salvataggio = QTimer(self)
         self._timer_salvataggio.setSingleShot(True)
         self._timer_salvataggio.setInterval(800)
         self._timer_salvataggio.timeout.connect(self.salva_dati_su_file)
 
-        self.txt_matricola = QLineEdit()
-        self.txt_matricola.setPlaceholderText("Matr.")
-        self.txt_matricola.setFixedWidth(80)
-        self.txt_matricola.textChanged.connect(self._programma_salvataggio)
+        # Riga superiore: titolo profilo, stato salvataggio e azioni globali
+        hbox_top = QHBoxLayout()
+        hbox_top.setSpacing(8)
+
+        lbl_titolo = QLabel("Profilo dipendente")
+        lbl_titolo.setProperty("role", "section-title")
+
+        self.lbl_stato_salvataggio = QLabel("Salvato")
+        self.lbl_stato_salvataggio.setObjectName("lbl_stato_salvataggio")
+        theme.imposta_proprieta_dinamica(self.lbl_stato_salvataggio, "state", "saved")
+
+        self.btn_calendario = QPushButton("Calendario Ferie")
+        self.btn_calendario.setObjectName("btn_calendario")
+        self.btn_calendario.setProperty("variant", "secondary")
+        self.btn_calendario.setToolTip("Incolla l'estratto della mail aziendale.")
+        self.btn_calendario.clicked.connect(self.apri_dialog_calendario)
+
+        self.btn_import = QPushButton("Carica Buste Paga")
+        self.btn_import.setProperty("variant", "secondary")
+        self.btn_import.clicked.connect(self.importa_busta_paga)
+
+        btn_stampa = QPushButton("Esporta PDF")
+        btn_stampa.setObjectName("btn_stampa")
+        btn_stampa.setProperty("variant", "secondary")
+        btn_stampa.setToolTip("Esporta report completo in PDF (Ctrl+P)")
+        btn_stampa.clicked.connect(self.stampa_report)
+
+        btn_salva = QPushButton("Salva")
+        btn_salva.setProperty("variant", "primary")
+        btn_salva.setToolTip("Salva dati (Ctrl+S)")
+        btn_salva.clicked.connect(self.azione_salva_manuale)
+
+        hbox_top.addWidget(lbl_titolo)
+        hbox_top.addWidget(self.lbl_stato_salvataggio)
+        hbox_top.addStretch()
+        hbox_top.addWidget(self.btn_calendario)
+        hbox_top.addWidget(self.btn_import)
+        hbox_top.addWidget(btn_stampa)
+        hbox_top.addWidget(btn_salva)
+        vbox.addLayout(hbox_top)
+
+        # Riga inferiore: campi anagrafica allineati su griglia fluida
+        hbox_campi = QHBoxLayout()
+        hbox_campi.setSpacing(12)
 
         self.txt_nominativo = QLineEdit()
         self.txt_nominativo.setPlaceholderText("Inserisci Nome e Cognome")
-        self.txt_nominativo.setFixedWidth(200)
+        self.txt_nominativo.setMinimumWidth(190)
+        self.txt_nominativo.setMaximumWidth(280)
         self.txt_nominativo.textChanged.connect(self._programma_salvataggio)
+
+        self.txt_matricola = QLineEdit()
+        self.txt_matricola.setPlaceholderText("Matr.")
+        self.txt_matricola.setFixedWidth(90)
+        self.txt_matricola.textChanged.connect(self._programma_salvataggio)
 
         self.date_assunzione = QDateEdit()
         self.date_assunzione.setDisplayFormat(config.DATE_FORMAT_DISPLAY)
         self.date_assunzione.setCalendarPopup(True)
-        self.date_assunzione.setFixedWidth(110)
+        self.date_assunzione.setFixedWidth(120)
         self.date_assunzione.dateChanged.connect(self.cancella_cache_e_ricalcola)
 
-        self.check_patrono = QCheckBox("S.Patrono (+8h)")
+        self.check_patrono = QCheckBox("S. Patrono (+8h)")
         self.check_patrono.stateChanged.connect(self.cancella_cache_e_ricalcola)
 
-        btn_calendario = QPushButton("Calendario Ferie")
-        btn_calendario.setObjectName("btn_calendario")
-        btn_calendario.setMinimumWidth(160)
-        btn_calendario.setToolTip("Incolla l'estratto della mail aziendale.")
-        btn_calendario.clicked.connect(self.apri_dialog_calendario)
+        lbl_dip = QLabel("Dipendente:")
+        lbl_dip.setProperty("role", "muted")
+        lbl_mat = QLabel("Matricola:")
+        lbl_mat.setProperty("role", "muted")
+        lbl_ass = QLabel("Assunzione:")
+        lbl_ass.setProperty("role", "muted")
 
-        btn_import = QPushButton("Carica Buste Paga")
-        btn_import.setMinimumWidth(160)
-        btn_import.clicked.connect(self.importa_busta_paga)
+        hbox_campi.addWidget(lbl_dip)
+        hbox_campi.addWidget(self.txt_nominativo)
+        hbox_campi.addWidget(lbl_mat)
+        hbox_campi.addWidget(self.txt_matricola)
+        hbox_campi.addWidget(lbl_ass)
+        hbox_campi.addWidget(self.date_assunzione)
+        hbox_campi.addSpacing(4)
+        hbox_campi.addWidget(self.check_patrono)
+        hbox_campi.addStretch()
+        vbox.addLayout(hbox_campi)
 
-        grid.addWidget(QLabel("Dipendente:"), 0, 0, Qt.AlignmentFlag.AlignRight)
-        grid.addWidget(self.txt_nominativo, 0, 1, Qt.AlignmentFlag.AlignLeft)
-        grid.addWidget(QLabel("Matricola:"), 0, 2, Qt.AlignmentFlag.AlignRight)
-        grid.addWidget(self.txt_matricola, 0, 3, Qt.AlignmentFlag.AlignLeft)
-        grid.addWidget(QLabel("Data Assunz.:"), 0, 4, Qt.AlignmentFlag.AlignRight)
-        grid.addWidget(self.date_assunzione, 0, 5, Qt.AlignmentFlag.AlignLeft)
-        grid.addWidget(self.check_patrono, 0, 6, Qt.AlignmentFlag.AlignLeft)
-
-        h_btn_layout = QHBoxLayout()
-        h_btn_layout.addStretch()
-        h_btn_layout.addWidget(btn_calendario)
-        h_btn_layout.addWidget(btn_import)
-        grid.addLayout(h_btn_layout, 0, 8)
-        grid.setColumnStretch(7, 1)
-
-        group.setLayout(grid)
-        self.main_layout.addWidget(group)
+        self.main_layout.addWidget(card)
 
     def apri_dialog_calendario(self) -> None:
         def analizza(testo: str) -> int:
@@ -562,39 +503,39 @@ class CalcolatoreFeriePAR(QMainWindow):
         dlg = CalendarioCollettivoDialog(self, self.dm.calendario.testo_mail, analizza)
         dlg.exec()
 
-    def crea_sezione_inserimento(self) -> None:
-        group = QGroupBox("2. Registra Nuova Assenza (Manuale)")
+    def _crea_card_inserimento(self) -> QFrame:
+        card = QFrame()
+        card.setProperty("card", "true")
+        vbox = QVBoxLayout(card)
+        vbox.setContentsMargins(16, 12, 16, 12)
+        vbox.setSpacing(10)
+
+        lbl_titolo = QLabel("Registra assenza")
+        lbl_titolo.setProperty("role", "section-title")
+        vbox.addWidget(lbl_titolo)
+
         grid = QGridLayout()
-        grid.setSpacing(15)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
 
         self.date_inizio = QDateEdit()
         self.date_inizio.setDisplayFormat(config.DATE_FORMAT_DISPLAY)
         self.date_inizio.setCalendarPopup(True)
         self.date_inizio.setDate(QDate.currentDate())
-        self.date_inizio.setMinimumWidth(120)
-
-        self.check_periodo = QCheckBox("Abilita Periodo")
-        self.check_periodo.stateChanged.connect(self.toggle_periodo)
 
         self.date_fine = QDateEdit()
         self.date_fine.setDisplayFormat(config.DATE_FORMAT_DISPLAY)
         self.date_fine.setCalendarPopup(True)
         self.date_fine.setDate(QDate.currentDate())
         self.date_fine.setEnabled(False)
-        self.date_fine.setMinimumWidth(120)
 
-        grid.addWidget(QLabel("Dal:"), 0, 0)
-        grid.addWidget(self.date_inizio, 0, 1)
-        grid.addWidget(self.check_periodo, 0, 2)
-        grid.addWidget(QLabel("Al:"), 0, 3)
-        grid.addWidget(self.date_fine, 0, 4)
-        grid.setColumnStretch(5, 1)
+        self.check_periodo = QCheckBox("Periodo (Dal / Al)")
+        self.check_periodo.stateChanged.connect(self.toggle_periodo)
 
         self.combo_tipo = QComboBox()
         self.combo_tipo.addItems([config.TIPO_FERIE, config.TIPO_PAR])
-        self.combo_tipo.setMinimumWidth(120)
 
-        self.check_giorno_intero = QCheckBox("Giornata Intera (8h)")
+        self.check_giorno_intero = QCheckBox("Intera (8h)")
         self.check_giorno_intero.setChecked(True)
         self.check_giorno_intero.stateChanged.connect(self.toggle_giorno_intero)
 
@@ -602,83 +543,213 @@ class CalcolatoreFeriePAR(QMainWindow):
         self.spin_ore.setRange(0.1, 8.0)
         self.spin_ore.setDecimals(2)
         self.spin_ore.setValue(8.0)
-        self.spin_ore.setSuffix(" ore")
+        self.spin_ore.setSuffix(" h")
         self.spin_ore.setEnabled(False)
-        self.spin_ore.setMinimumWidth(130)
-        self.spin_ore.setMaximumWidth(150)
+        self.spin_ore.setToolTip("Formato HH,MM: es. 3,30 = 3h 30m")
 
         btn_add = QPushButton("Inserisci")
-        btn_add.setMinimumWidth(140)
+        btn_add.setProperty("variant", "primary")
         btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add.clicked.connect(self.aggiungi_assenza)
 
-        grid.addWidget(QLabel("Tipo:"), 1, 0)
-        grid.addWidget(self.combo_tipo, 1, 1)
-        grid.addWidget(self.check_giorno_intero, 1, 2)
-        grid.addWidget(QLabel("Ore da inserire (HH,MM es. 3,30 = 3h30m):"), 1, 3)
-        grid.addWidget(self.spin_ore, 1, 4)
-        grid.addWidget(btn_add, 1, 5, Qt.AlignmentFlag.AlignRight)
+        lbl_dal = QLabel("Dal:")
+        lbl_dal.setProperty("role", "muted")
+        lbl_al = QLabel("Al:")
+        lbl_al.setProperty("role", "muted")
+        lbl_tipo = QLabel("Tipo:")
+        lbl_tipo.setProperty("role", "muted")
+        lbl_ore = QLabel("Ore (HH,MM):")
+        lbl_ore.setProperty("role", "muted")
+        lbl_ore.setToolTip("Formato HH,MM: es. 3,30 = 3h 30m")
 
-        group.setLayout(grid)
-        self.main_layout.addWidget(group)
+        grid.addWidget(lbl_dal, 0, 0)
+        grid.addWidget(self.date_inizio, 0, 1)
+        grid.addWidget(lbl_al, 0, 2)
+        grid.addWidget(self.date_fine, 0, 3)
+
+        grid.addWidget(self.check_periodo, 1, 0, 1, 2)
+        grid.addWidget(self.check_giorno_intero, 1, 2, 1, 2)
+
+        grid.addWidget(lbl_tipo, 2, 0)
+        grid.addWidget(self.combo_tipo, 2, 1)
+        grid.addWidget(lbl_ore, 2, 2)
+        grid.addWidget(self.spin_ore, 2, 3)
+
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        vbox.addLayout(grid)
+
+        hbox_add = QHBoxLayout()
+        lbl_hint = QLabel("Es. 3,30 = 3h 30m")
+        lbl_hint.setProperty("role", "caption")
+        hbox_add.addWidget(lbl_hint)
+        hbox_add.addStretch()
+        hbox_add.addWidget(btn_add)
+        vbox.addLayout(hbox_add)
+
+        return card
+
+    def _crea_kpi_card(self, titolo: str) -> Tuple[QFrame, QLabel, QLabel, QProgressBar]:
+        """Crea una KPI card compatta con titolo, valore grande, presunto e barra sottile."""
+        card = QFrame()
+        card.setProperty("kpi", "true")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+
+        hbox_top = QHBoxLayout()
+        hbox_top.setSpacing(6)
+        lbl_t = QLabel(titolo)
+        lbl_t.setProperty("role", "kpi-title")
+        lbl_presunto = QLabel("Fine anno: 0 h")
+        lbl_presunto.setProperty("role", "caption")
+        hbox_top.addWidget(lbl_t)
+        hbox_top.addStretch()
+        hbox_top.addWidget(lbl_presunto)
+
+        lbl_valore = QLabel("0 h")
+        lbl_valore.setProperty("role", "kpi-value")
+
+        bar = QProgressBar()
+        bar.setTextVisible(False)
+        bar.setFormat("0 h disponibili")
+        theme.imposta_proprieta_dinamica(bar, "state", "ok")
+
+        lay.addLayout(hbox_top)
+        lay.addWidget(lbl_valore)
+        lay.addWidget(bar)
+        return card, lbl_valore, lbl_presunto, bar
 
     def crea_sezione_risultati(self) -> None:
         h_layout = QHBoxLayout()
+        h_layout.setSpacing(12)
 
-        group_storico = QGroupBox("Storico Utilizzi")
-        vbox_storico = QVBoxLayout()
+        # --- COLONNA SINISTRA: Inserimento + Storico ---
+        col_sx = QVBoxLayout()
+        col_sx.setSpacing(12)
+        col_sx.addWidget(self._crea_card_inserimento())
 
-        hbox_filtro = QHBoxLayout()
-        hbox_filtro.addWidget(QLabel("Filtra anno:"))
+        card_storico = QFrame()
+        card_storico.setProperty("card", "true")
+        card_storico.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        vbox_storico = QVBoxLayout(card_storico)
+        vbox_storico.setContentsMargins(16, 12, 16, 12)
+        vbox_storico.setSpacing(8)
+
+        hbox_hdr_storico = QHBoxLayout()
+        hbox_hdr_storico.setSpacing(6)
+        lbl_storico = QLabel("Storico utilizzi")
+        lbl_storico.setProperty("role", "section-title")
+
         self.combo_filtro_anno = QComboBox()
         self.combo_filtro_anno.addItem("Tutti")
+        self.combo_filtro_anno.setToolTip("Filtra per anno")
         self.combo_filtro_anno.currentTextChanged.connect(self.aggiorna_tabella_storico)
-        hbox_filtro.addWidget(self.combo_filtro_anno)
-        hbox_filtro.addStretch()
-        vbox_storico.addLayout(hbox_filtro)
+
+        self.combo_filtro_tipo = QComboBox()
+        self.combo_filtro_tipo.addItems(["Tutti", config.TIPO_FERIE, config.TIPO_PAR])
+        self.combo_filtro_tipo.setToolTip("Filtra per tipo assenza")
+        self.combo_filtro_tipo.currentTextChanged.connect(self.aggiorna_tabella_storico)
+
+        hbox_hdr_storico.addWidget(lbl_storico)
+        hbox_hdr_storico.addStretch()
+        hbox_hdr_storico.addWidget(self.combo_filtro_anno)
+        hbox_hdr_storico.addWidget(self.combo_filtro_tipo)
+        vbox_storico.addLayout(hbox_hdr_storico)
+
+        lbl_leg_storico = QLabel(
+            "<span style='color:#92400e;'>&#9632;</span> Calendario &nbsp; "
+            "<span style='color:#166534;'>&#9632;</span> Programmata &nbsp; "
+            "<span style='color:#1d4ed8;'>&#9632;</span> Collettiva (Cal)"
+        )
+        lbl_leg_storico.setProperty("role", "caption")
+        lbl_leg_storico.setTextFormat(Qt.TextFormat.RichText)
+        vbox_storico.addWidget(lbl_leg_storico)
 
         self.tab_storico = QTableWidget()
         self.tab_storico.setColumnCount(3)
-        self.tab_storico.setHorizontalHeaderLabels(["Data", "Tipo", "Ore inserite"])
+        self.tab_storico.setHorizontalHeaderLabels(["Data", "Tipo", "Ore"])
         self.tab_storico.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.tab_storico.verticalHeader().setVisible(False)
         self.tab_storico.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tab_storico.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tab_storico.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tab_storico.setAlternatingRowColors(True)
 
         hbox_btn = QHBoxLayout()
-        btn_rimuovi = QPushButton("Rimuovi Selezionati  (Del)")
+        hbox_btn.setSpacing(8)
+        self.lbl_riepilogo_storico = QLabel("0 righe · 0 h")
+        self.lbl_riepilogo_storico.setProperty("role", "muted")
+
+        btn_rimuovi = QPushButton("Rimuovi (Del)")
         btn_rimuovi.setObjectName("btn_rimuovi")
+        btn_rimuovi.setProperty("variant", "danger")
         btn_rimuovi.clicked.connect(self.rimuovi_assenza)
 
-        btn_csv = QPushButton("Esporta CSV")
+        btn_csv = QPushButton("CSV")
         btn_csv.setObjectName("btn_csv")
-        btn_csv.setMinimumWidth(120)
+        btn_csv.setProperty("variant", "secondary")
+        btn_csv.setToolTip("Esporta storico in CSV")
         btn_csv.clicked.connect(self.esporta_csv)
 
+        hbox_btn.addWidget(self.lbl_riepilogo_storico)
+        hbox_btn.addStretch()
         hbox_btn.addWidget(btn_rimuovi)
         hbox_btn.addWidget(btn_csv)
 
         vbox_storico.addWidget(self.tab_storico)
         vbox_storico.addLayout(hbox_btn)
-        group_storico.setLayout(vbox_storico)
+        col_sx.addWidget(card_storico)
 
-        group_saldi = QGroupBox("Saldi e ore disponibili")
-        vbox_saldi = QVBoxLayout()
+        # --- COLONNA DESTRA: Dashboard Saldi ---
+        card_saldi = QFrame()
+        card_saldi.setProperty("card", "true")
+        vbox_saldi = QVBoxLayout(card_saldi)
+        vbox_saldi.setContentsMargins(16, 12, 16, 12)
+        vbox_saldi.setSpacing(12)
 
         hbox_hdr = QHBoxLayout()
-        lbl_fifo = QLabel("Calcolo automatico su mesi chiusi. Valori finali in ore decimali: 3,5 h = 3 ore e mezza.")
-        lbl_fifo.setStyleSheet("color: #666; font-style: italic;")
-        btn_edit = QPushButton("Modifica Manuale Res.AP")
+        hbox_hdr.setSpacing(8)
+        vbox_hdr_title = QVBoxLayout()
+        vbox_hdr_title.setSpacing(2)
+        lbl_saldi_title = QLabel("Prospetto saldi e ore disponibili")
+        lbl_saldi_title.setProperty("role", "section-title")
+        lbl_fifo = QLabel("Calcolo su mesi chiusi · valori in ore decimali (3,5 h = 3h 30m)")
+        lbl_fifo.setProperty("role", "muted")
+        vbox_hdr_title.addWidget(lbl_saldi_title)
+        vbox_hdr_title.addWidget(lbl_fifo)
+
+        btn_edit = QPushButton("Modifica Res.AP")
         btn_edit.setObjectName("btn_edit_res")
-        btn_edit.setMinimumWidth(175)
+        btn_edit.setProperty("variant", "secondary")
+        btn_edit.setToolTip("Modifica manualmente i residui anno precedente")
         btn_edit.clicked.connect(self.modifica_manuale_residui)
-        hbox_hdr.addWidget(lbl_fifo)
+
+        hbox_hdr.addLayout(vbox_hdr_title)
         hbox_hdr.addStretch()
         hbox_hdr.addWidget(btn_edit)
         vbox_saldi.addLayout(hbox_hdr)
 
-        hbox_futuri = QHBoxLayout()
+        # KPI Cards affiancate
+        hbox_kpi = QHBoxLayout()
+        hbox_kpi.setSpacing(12)
+        kpi_ferie, self.lbl_kpi_ferie_valore, self.lbl_kpi_ferie_presunto, self.bar_ferie = (
+            self._crea_kpi_card("FERIE DISPONIBILI OGGI")
+        )
+        kpi_par, self.lbl_kpi_par_valore, self.lbl_kpi_par_presunto, self.bar_par = (
+            self._crea_kpi_card("PAR DISPONIBILI OGGI")
+        )
+        hbox_kpi.addWidget(kpi_ferie)
+        hbox_kpi.addWidget(kpi_par)
+        vbox_saldi.addLayout(hbox_kpi)
+
+        # Banner Toggle Futuri
+        frame_futuri = QFrame()
+        frame_futuri.setProperty("banner", "true")
+        hbox_futuri = QHBoxLayout(frame_futuri)
+        hbox_futuri.setContentsMargins(12, 8, 12, 8)
+        hbox_futuri.setSpacing(8)
+
         self.check_includi_futuri = QCheckBox("Includi ferie/PAR futuri (calendario e non)")
         self.check_includi_futuri.setChecked(False)
         self.check_includi_futuri.setToolTip(
@@ -692,11 +763,11 @@ class CalcolatoreFeriePAR(QMainWindow):
         self.lbl_badge_futuri.setVisible(False)
 
         hbox_futuri.addWidget(self.check_includi_futuri)
-        hbox_futuri.addSpacing(8)
         hbox_futuri.addWidget(self.lbl_badge_futuri)
         hbox_futuri.addStretch()
-        vbox_saldi.addLayout(hbox_futuri)
+        vbox_saldi.addWidget(frame_futuri)
 
+        # Tabella tecnica 10 colonne
         self.tab_saldi = QTableWidget()
         self.tab_saldi.setObjectName("tab_saldi")
         self.tab_saldi.setColumnCount(10)
@@ -737,12 +808,26 @@ class CalcolatoreFeriePAR(QMainWindow):
         self._imposta_cella_saldi(1, 0, config.TIPO_PAR, evidenza="tipo")
         vbox_saldi.addWidget(self.tab_saldi)
 
+        self.lbl_avviso = QLabel("")
+        self.lbl_avviso.setObjectName("lbl_avviso")
+        self.lbl_avviso.setWordWrap(True)
+        self.lbl_avviso.setVisible(False)
+        vbox_saldi.addWidget(self.lbl_avviso)
+
+        # Legenda collassabile
+        hbox_leg_toggle = QHBoxLayout()
+        self.btn_toggle_legenda = QPushButton("Come si leggono i conti ▾")
+        self.btn_toggle_legenda.setProperty("variant", "ghost")
+        self.btn_toggle_legenda.clicked.connect(self._toggle_legenda)
+        hbox_leg_toggle.addWidget(self.btn_toggle_legenda)
+        hbox_leg_toggle.addStretch()
+        vbox_saldi.addLayout(hbox_leg_toggle)
+
         self.box_legenda = QFrame()
         self.box_legenda.setObjectName("box_legenda")
         lay_legenda = QVBoxLayout(self.box_legenda)
         lay_legenda.setContentsMargins(12, 8, 12, 8)
         self.lbl_legenda = QLabel(
-            "<b>Come si leggono i conti:</b><br>"
             "&bull; <b>AP:</b> <code>AP Restante</code> = AP Iniziale &minus; AP Usato<br>"
             "&bull; <b>AC:</b> <code>AC Usato</code> = Ferie/PAR a calendario AC + "
             "eventuali ore scalate su AC dopo esaurimento AP "
@@ -759,56 +844,17 @@ class CalcolatoreFeriePAR(QMainWindow):
         vbox_saldi.addWidget(self.box_legenda)
         vbox_saldi.addStretch()
 
-        lbl_f = QLabel("Ferie disponibili oggi:")
-        lbl_f.setStyleSheet("font-weight: bold;")
-        self.bar_ferie = QProgressBar()
-        self.bar_ferie.setTextVisible(True)
-        self.bar_ferie.setFormat("0 h disponibili")
-
-        lbl_p = QLabel("PAR disponibili oggi:")
-        lbl_p.setStyleSheet("font-weight: bold;")
-        self.bar_par = QProgressBar()
-        self.bar_par.setTextVisible(True)
-        self.bar_par.setFormat("0 h disponibili")
-
-        vbox_saldi.addWidget(lbl_f)
-        vbox_saldi.addWidget(self.bar_ferie)
-        vbox_saldi.addWidget(lbl_p)
-        vbox_saldi.addWidget(self.bar_par)
-
-        self.lbl_avviso = QLabel("")
-        vbox_saldi.addWidget(self.lbl_avviso)
-        group_saldi.setLayout(vbox_saldi)
-
-        h_layout.addWidget(group_storico, 30)
-        h_layout.addWidget(group_saldi, 70)
+        h_layout.addLayout(col_sx, 34)
+        h_layout.addWidget(card_saldi, 66)
         self.main_layout.addLayout(h_layout)
 
-    def crea_sezione_comandi(self) -> None:
-        hbox = QHBoxLayout()
-        hbox.addStretch()
-
-        btn_stampa = QPushButton("Esporta in PDF  (Ctrl+P)")
-        btn_stampa.setObjectName("btn_stampa")
-        btn_stampa.clicked.connect(self.stampa_report)
-        btn_stampa.setMinimumWidth(220)
-
-        btn_salva = QPushButton("Salva Dati  (Ctrl+S)")
-        btn_salva.clicked.connect(self.azione_salva_manuale)
-        btn_salva.setMinimumWidth(185)
-
-        btn_esci = QPushButton("Esci")
-        btn_esci.setObjectName("btn_esci")
-        btn_esci.clicked.connect(self.close)
-        btn_esci.setMinimumWidth(100)
-
-        hbox.addWidget(btn_stampa)
-        hbox.addSpacing(10)
-        hbox.addWidget(btn_salva)
-        hbox.addWidget(btn_esci)
-
-        self.main_layout.addSpacing(10)
-        self.main_layout.addLayout(hbox)
+    def _toggle_legenda(self) -> None:
+        """Espande o comprime il riquadro esplicativo sotto la tabella saldi."""
+        visibile = self.box_legenda.isHidden()
+        self.box_legenda.setVisible(visibile)
+        self.btn_toggle_legenda.setText(
+            "Come si leggono i conti ▾" if visibile else "Come si leggono i conti ▸"
+        )
 
     def _popola_ui_da_dm(self) -> None:
         for w in (self.txt_nominativo, self.txt_matricola,
@@ -865,42 +911,60 @@ class CalcolatoreFeriePAR(QMainWindow):
         return tipo_display, origine, is_cal
 
     def aggiorna_tabella_storico(self) -> None:
-        filtro = self.combo_filtro_anno.currentText()
+        filtro_anno = self.combo_filtro_anno.currentText()
+        filtro_tipo = (
+            self.combo_filtro_tipo.currentText()
+            if hasattr(self, "combo_filtro_tipo") else "Tutti"
+        )
         self.tab_storico.setRowCount(0)
 
+        totale_ore = 0.0
         for item in self._assenze_effettive_e_programmate():
-            if filtro != "Tutti" and str(item["data"].year()) != filtro:
+            if filtro_anno != "Tutti" and str(item["data"].year()) != filtro_anno:
+                continue
+            if filtro_tipo != "Tutti" and item.get("tipo") != filtro_tipo:
                 continue
 
             row = self.tab_storico.rowCount()
             self.tab_storico.insertRow(row)
 
             tipo_display, origine, is_cal = self._descrivi_assenza(item)
+            ore_val = float(item["ore"])
+            totale_ore += ore_val
 
             it_data = QTableWidgetItem(item["data"].toString(config.DATE_FORMAT_DISPLAY))
             it_tipo = QTableWidgetItem(tipo_display)
-            it_ore = QTableWidgetItem(utils.format_ore_decimali(float(item["ore"])))
+            it_ore = QTableWidgetItem(utils.format_ore_decimali(ore_val))
 
             if is_cal or origine in ("Calendario", "Programmata"):
                 if origine == "Calendario":
                     color = QColor("#fff3cd")
-                    foreground = QColor("#856404")
+                    foreground = QColor("#92400e")
                 elif origine == "Programmata":
                     color = QColor("#e8f7ee")
-                    foreground = QColor("#1f7a3a")
+                    foreground = QColor("#166534")
                 else:
-                    color = QColor("#e8f4fd")
-                    foreground = QColor("#005a9e")
+                    color = QColor("#eff6ff")
+                    foreground = QColor("#1d4ed8")
 
                 it_data.setBackground(color)
                 it_tipo.setBackground(color)
                 it_ore.setBackground(color)
-                it_tipo.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+                font_bold = QFont(it_tipo.font())
+                font_bold.setBold(True)
+                it_tipo.setFont(font_bold)
                 it_tipo.setForeground(foreground)
 
             self.tab_storico.setItem(row, 0, it_data)
             self.tab_storico.setItem(row, 1, it_tipo)
             self.tab_storico.setItem(row, 2, it_ore)
+
+        if hasattr(self, "lbl_riepilogo_storico"):
+            n_righe = self.tab_storico.rowCount()
+            etichetta = "riga" if n_righe == 1 else "righe"
+            self.lbl_riepilogo_storico.setText(
+                f"{n_righe} {etichetta} · {utils.format_ore_decimali(totale_ore)}"
+            )
 
     def _mappa_ore_per_data(self) -> Dict[str, float]:
         """Costruisce una mappa data ISO -> ore gia' inserite (O(n) una sola volta)."""
@@ -1056,31 +1120,42 @@ class CalcolatoreFeriePAR(QMainWindow):
         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         item.setToolTip(testo)
 
+        font = QFont(item.font())
         if evidenza == "tipo":
-            item.setFont(QFont("Arial", 11, QFont.Weight.Bold))
-            item.setForeground(QColor("#1f2937"))
+            font.setPointSize(10)
+            font.setBold(True)
+            item.setFont(font)
+            item.setForeground(QColor("#0f172a"))
             item.setBackground(QColor("#edf2f7"))
         elif evidenza == "saldo_ok":
-            item.setFont(QFont("Arial", 12, QFont.Weight.Bold))
-            item.setForeground(QColor("#1f7a3a"))
-            item.setBackground(QColor("#e8f7ee"))
+            font.setPointSize(11)
+            font.setBold(True)
+            item.setFont(font)
+            item.setForeground(QColor("#166534"))
+            item.setBackground(QColor("#dcfce7"))
         elif evidenza == "saldo_ko":
-            item.setFont(QFont("Arial", 12, QFont.Weight.Bold))
-            item.setForeground(QColor("#b42318"))
-            item.setBackground(QColor("#fdecec"))
+            font.setPointSize(11)
+            font.setBold(True)
+            item.setFont(font)
+            item.setForeground(QColor("#991b1b"))
+            item.setBackground(QColor("#fee2e2"))
         elif evidenza == "presunto":
-            item.setFont(QFont("Arial", 11, QFont.Weight.Bold))
-            item.setForeground(QColor("#344054"))
-            item.setBackground(QColor("#f3f4f6"))
+            font.setPointSize(10)
+            font.setBold(True)
+            item.setFont(font)
+            item.setForeground(QColor("#334155"))
+            item.setBackground(QColor("#f1f5f9"))
         elif evidenza == "attenzione":
-            item.setFont(QFont("Arial", 10, QFont.Weight.Bold))
-            item.setForeground(QColor("#b54708"))
-            item.setBackground(QColor("#fff3cd"))
+            font.setPointSize(10)
+            font.setBold(True)
+            item.setFont(font)
+            item.setForeground(QColor("#92400e"))
+            item.setBackground(QColor("#fef3c7"))
         else:
             if col in (2, 3, 4):
-                item.setBackground(QColor("#fffaf0"))
+                item.setBackground(QColor("#fffbeb"))
             elif col in (5, 6, 7):
-                item.setBackground(QColor("#f0f7ff"))
+                item.setBackground(QColor("#eff6ff"))
             else:
                 item.setBackground(QColor("#f8fafc"))
 
@@ -1088,7 +1163,7 @@ class CalcolatoreFeriePAR(QMainWindow):
         return item
 
     def _aggiorna_riga(self, row: int, r: Dict[str, float], bar: QProgressBar, tipo: str) -> None:
-        """Aggiorna la riga dei saldi usando ore decimali leggibili per l'utente."""
+        """Aggiorna la riga dei saldi, la KPI card e la progress bar con stile semantico."""
         self._imposta_cella_saldi(row, 1, utils.format_ore_decimali(r["diritto"]))
 
         # Blocco Anno Precedente (AP)
@@ -1129,26 +1204,27 @@ class CalcolatoreFeriePAR(QMainWindow):
         saldo = max(r["saldo"], 0.0)
         percentuale = min(max(saldo / totale, 0.0), 1.0)
 
-        if r["saldo"] < 0:
-            style = "QProgressBar::chunk { background-color: #d9534f; }"
-        elif percentuale < 0.25:
-            style = "QProgressBar::chunk { background-color: #f0ad4e; }"
-        else:
-            style = "QProgressBar::chunk { background-color: #5cb85c; }"
-
+        stato_bar = "danger" if r["saldo"] < 0 else ("warn" if percentuale < 0.25 else "ok")
         bar.setRange(0, 1000)
         bar.setValue(int(percentuale * 1000))
         bar.setFormat(f"{utils.format_ore_decimali(r['saldo'])} disponibili")
-        bar.setStyleSheet(style)
+        theme.imposta_proprieta_dinamica(bar, "state", stato_bar)
+
+        # Aggiorna KPI card associata
+        lbl_val = self.lbl_kpi_ferie_valore if tipo == config.TIPO_FERIE else self.lbl_kpi_par_valore
+        lbl_pres = self.lbl_kpi_ferie_presunto if tipo == config.TIPO_FERIE else self.lbl_kpi_par_presunto
+        lbl_val.setText(utils.format_ore_decimali(r["saldo"]))
+        lbl_pres.setText(f"Fine anno: {utils.format_ore_decimali(presunto)}")
+        theme.imposta_proprieta_dinamica(lbl_val, "state", "danger" if r["saldo"] < 0 else "ok")
 
         if r["saldo"] < 0:
             self.lbl_avviso.setText(
-                f"⚠️ Attenzione: saldo {tipo} negativo ({utils.format_ore_decimali(r['saldo'])})!"
+                f"Attenzione: saldo {tipo} negativo ({utils.format_ore_decimali(r['saldo'])})!"
             )
-            self.lbl_avviso.setStyleSheet("color: #d9534f; font-weight: bold;")
-        else:
-            if self._ultimo_calc_ferie.get("saldo", 0) >= 0 and self._ultimo_calc_par.get("saldo", 0) >= 0:
-                self.lbl_avviso.setText("")
+            self.lbl_avviso.setVisible(True)
+        elif self._ultimo_calc_ferie.get("saldo", 0) >= 0 and self._ultimo_calc_par.get("saldo", 0) >= 0:
+            self.lbl_avviso.setText("")
+            self.lbl_avviso.setVisible(False)
 
     def importa_busta_paga(self) -> None:
         """Importa buste paga con gestione errori, logging e progress bar."""
@@ -1261,8 +1337,8 @@ class CalcolatoreFeriePAR(QMainWindow):
         self.spin_ore.setEnabled(not checked)
 
     def azione_salva_manuale(self) -> None:
-        self.salva_dati_su_file()
-        QMessageBox.information(self, "Salvataggio", "Dati salvati correttamente.")
+        if self.salva_dati_su_file():
+            QMessageBox.information(self, "Salvataggio", "Dati salvati correttamente.")
 
     def cancella_cache_e_ricalcola(self) -> None:
         self.salva_dati_su_file()
@@ -1271,9 +1347,12 @@ class CalcolatoreFeriePAR(QMainWindow):
     def _programma_salvataggio(self) -> None:
         """Ritarda il salvataggio di 800ms dall'ultimo tasto: evita una scrittura
         su disco (e un PBKDF2 a 480k iterazioni se cifrato) per ogni carattere."""
+        if hasattr(self, "lbl_stato_salvataggio"):
+            self.lbl_stato_salvataggio.setText("Modifiche non salvate")
+            theme.imposta_proprieta_dinamica(self.lbl_stato_salvataggio, "state", "dirty")
         self._timer_salvataggio.start()
 
-    def salva_dati_su_file(self) -> None:
+    def salva_dati_su_file(self) -> bool:
         """Salva i dati su file con validazione e logging."""
         nominativo = self.txt_nominativo.text().strip()
 
@@ -1281,7 +1360,7 @@ class CalcolatoreFeriePAR(QMainWindow):
         if not nominativo:
             QMessageBox.warning(self, "Errore", "Inserisci il nominativo del dipendente.")
             ui_logger.warning("Tentativo di salvataggio senza nominativo.")
-            return
+            return False
 
         success, err = self.dm.salva(
             nominativo=nominativo,
@@ -1292,8 +1371,13 @@ class CalcolatoreFeriePAR(QMainWindow):
         if not success:
             ui_logger.error(f"Errore salvataggio dati: {err}")
             QMessageBox.critical(self, "Errore salvataggio", f"Impossibile salvare:\n{err}")
-        else:
-            ui_logger.info("Dati salvati correttamente.")
+            return False
+
+        if hasattr(self, "lbl_stato_salvataggio"):
+            self.lbl_stato_salvataggio.setText("Salvato")
+            theme.imposta_proprieta_dinamica(self.lbl_stato_salvataggio, "state", "saved")
+        ui_logger.info("Dati salvati correttamente.")
+        return True
 
     def esporta_csv(self) -> None:
         nome = f"Storico_{self.dm.nominativo or 'dipendente'}.csv".replace(" ", "_")
