@@ -19,11 +19,13 @@ Un'applicazione desktop professionale per la gestione, il calcolo e il monitorag
 ## Sviluppo
 * Python 3.9+. Dipendenze dirette in `requirements.in`, lockfile in `requirements.txt` (`uv pip compile requirements.in --universal --python-version 3.9 -o requirements.txt`).
 * Test: `pip install -e .[dev]` poi `QT_QPA_PLATFORM=offscreen pytest` (PyQt6 reale, nessun mock). Lint: `ruff check .`
+* CI (`.github/workflows/test.yml`): `ruff` + `pytest` su Python 3.9 e 3.13; il job di test è fissato a `ubuntu-24.04` perché su `ubuntu-latest` (26.04) Python 3.9 non è disponibile.
 
 ## 🛠️ Tecnologie Utilizzate
 * **Linguaggio:** Python 3.9+
 * **Interfaccia Grafica:** PyQt6
 * **Lettura PDF:** pypdf
+* **Cifratura:** cryptography (Fernet)
 * **Architettura:** Object-Oriented Programming (OOP) con pattern Model-View (Separation of Concerns).
 
 ## 👨‍💻 Autore
