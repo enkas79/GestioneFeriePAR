@@ -118,6 +118,7 @@ MAX_BACKUP_COUNT = 3  # numero di backup rotanti mantenuti (.bak, .bak.1, .bak.2
 MAX_ORE_GIORNALIERE = 8.0
 
 # Spettanze annue base (ore) e bonus per anzianita'.
+# Bonus anzianita': 8h oltre 10 anni, 40h in totale (8+32) oltre 18 anni, non cumulabili.
 # Il bonus anzianita' spetta nelle FERIE fino al 31/12/2026 e nei PAR dal 01/01/2027
 # (vedi CalcolatoreLogica.calcola_spettanze): le ore sono le stesse, cambia la voce.
 SPETTANZA_BASE_FERIE = 160.0

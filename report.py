@@ -285,8 +285,9 @@ def build_guida_html(app_version: str) -> str:
         </p>
         <ul>
             <li><b>Diritto annuo:</b> Ore totali maturabili in un anno. Base Ferie: 160h (+8h S. Patrono
-                se attivo); base PAR: 104h. Fino al 31/12/2026 i bonus anzianità (+8h oltre 10 anni, +40h
-                oltre 18 anni) confluiscono nelle Ferie; dal 01/01/2027 confluiscono nei PAR (104h / 112h /
+                se attivo); base PAR: 104h. Fino al 31/12/2026 i bonus anzianità (8h oltre 10 anni; 40h in
+                totale, cioè 8 + 32, oltre 18 anni; non cumulabili) confluiscono nelle Ferie;
+                dal 01/01/2027 confluiscono nei PAR (104h / 112h /
                 144h), lasciando invariati i residui maturati entro il 31/12/2026.</li>
             <li><b>AP Iniziale:</b> Residuo Anno Precedente inserito manualmente o importato da
                 busta paga.</li>

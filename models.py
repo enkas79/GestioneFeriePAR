@@ -932,8 +932,9 @@ class CalcolatoreLogica:
     ) -> Tuple[float, float]:
         """Calcola i diritti annui maturabili per Ferie e PAR basandosi sull'anzianità.
 
-        Fino al 31/12/2026 le ore aggiuntive per anzianità (+8h oltre 10 anni, +40h
-        oltre 18 anni) spettano nelle Ferie. Dal 01/01/2027 confluiscono nei PAR
+        Fino al 31/12/2026 le ore aggiuntive per anzianità (8h oltre 10 anni; 40h in
+        totale, cioè 8 + 32, oltre 18 anni; non cumulabili) spettano nelle Ferie.
+        Dal 01/01/2027 confluiscono nei PAR
         (104h / 112h / 144h), lasciando le Ferie base a 160h (+8h S. Patrono se attivo).
 
         Args:

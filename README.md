@@ -12,7 +12,7 @@ Un'applicazione desktop professionale per la gestione, il calcolo e il monitorag
 * **Aggiornamenti:** controllo in background su GitHub Releases; mostra versione e changelog e apre la pagina di download (nessuna installazione automatica).
 
 ## Regole di calcolo
-* **Bonus anzianità** (+8 h oltre 10 anni, +40 h oltre 18): spetta nelle **Ferie fino al 31/12/2026** e nei **PAR dal 01/01/2027**.
+* **Bonus anzianità** (8 h oltre 10 anni; 40 h in totale, cioè 8 + 32, oltre 18 anni; non cumulabili): spetta nelle **Ferie fino al 31/12/2026** e nei **PAR dal 01/01/2027**.
 * **Residuo AP:** vale all'1/1 dell'anno corrente. A cavallo d'anno diventa il saldo di fine anno calcolato fino a dicembre (AP + maturato − goduto); importando la busta di gennaio l'app lo confronta con il suo Res.AP e avvisa se differiscono (vale il valore della busta). Con più buste importate vale quella con mese/anno più recente, qualunque sia l'ordine dei file.
 * **Data di assunzione:** il valore iniziale è provvisorio; il salvataggio resta sospeso finché non la imposti.
 
