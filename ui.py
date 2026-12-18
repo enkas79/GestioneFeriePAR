@@ -854,8 +854,13 @@ class CalcolatoreFeriePAR(QMainWindow):
         self.lbl_badge_futuri.setObjectName("lbl_badge_futuri")
         self.lbl_badge_futuri.setVisible(False)
 
+        self.lbl_avviso_residuo = QLabel("")
+        self.lbl_avviso_residuo.setObjectName("lbl_avviso_residuo")
+        self.lbl_avviso_residuo.setVisible(False)
+
         hbox_futuri.addWidget(self.check_includi_futuri)
         hbox_futuri.addWidget(self.lbl_badge_futuri)
+        hbox_futuri.addWidget(self.lbl_avviso_residuo)
         hbox_futuri.addStretch()
         vbox_saldi.addWidget(frame_futuri)
 
@@ -1189,11 +1194,21 @@ class CalcolatoreFeriePAR(QMainWindow):
             self._aggiorna_riga(0, self._ultimo_calc_ferie, self.bar_ferie, config.TIPO_FERIE)
             self._aggiorna_riga(1, self._ultimo_calc_par, self.bar_par, config.TIPO_PAR)
             self._aggiorna_badge_futuri(includi_futuri)
+            self._aggiorna_avviso_residuo(today)
 
             ui_logger.info("Calcolo saldi completato.")
         except Exception as e:
             ui_logger.error(f"Errore durante il calcolo saldi: {e}")
             QMessageBox.critical(self, "Errore", f"Impossibile calcolare i saldi: {e}")
+
+    def _aggiorna_avviso_residuo(self, oggi: date) -> None:
+        """Avvisa se il Residuo AP viene da una busta di un anno passato: va importata quella dell'anno corrente."""
+        obsoleto = self.dm.residuo_ap_obsoleto(oggi)
+        if obsoleto:
+            self.lbl_avviso_residuo.setText(
+                f"Residuo AP all'1/1/{self.dm.res_ap_periodo[0]}: importa una busta {oggi.year}"
+            )
+        self.lbl_avviso_residuo.setVisible(obsoleto)
 
     def _aggiorna_badge_futuri(self, includi_futuri: bool) -> None:
         """Mostra o nasconde il badge informativo quando i futuri sono inclusi."""
@@ -1264,7 +1279,7 @@ class CalcolatoreFeriePAR(QMainWindow):
 
         # Blocco Anno Precedente (AP)
         self._imposta_cella_saldi(row, 2, utils.format_ore_decimali(r.get("res_ap_iniziale", r["res_ap"])))
-        ap_scalato_totale = r.get("ap_scalato_totale", r.get("ap_scalato_anno_precedente", 0.0))
+        ap_scalato_totale = r.get("ap_scalato_totale", 0.0)
         self._imposta_cella_saldi(
             row, 3, utils.format_ore_decimali(ap_scalato_totale),
             evidenza="attenzione" if ap_scalato_totale > 0 else "normale",

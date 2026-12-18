@@ -819,3 +819,24 @@ class TestBonusAnzianitaCambioRegime:
         ass = date(2000, 1, 1)
         assert CalcolatoreLogica.calcola_spettanze(ass, False, data_riferimento=date(2026, 12, 31)) == (200.0, 104.0)
         assert CalcolatoreLogica.calcola_spettanze(ass, False, data_riferimento=date(2027, 1, 1)) == (160.0, 144.0)
+
+
+class TestResiduoApAllUnoGennaio:
+    """Il Residuo AP vale all'1/1 dell'anno corrente: le assenze degli anni precedenti non lo scalano di nuovo."""
+
+    def test_assenze_anno_precedente_non_scalano_il_residuo(self):
+        dm = DataManager()
+        dm.res_ap_ferie = 40.0
+        dm.storico_assenze.append({"data": QDate(2025, 12, 22), "tipo": config.TIPO_FERIE, "ore": 8.0})
+        dm.storico_assenze.append({"data": QDate(2026, 2, 10), "tipo": config.TIPO_FERIE, "ore": 8.0})
+        r = dm.calcola_saldi(date(2018, 1, 1), False, oggi=date(2026, 3, 1))["ferie"]
+        assert r["res_ap_iniziale"] == 40.0
+        assert r["ap_scalato_totale"] == 8.0   # solo l'assenza del 2026
+        assert r["res_ap_netto"] == 32.0
+
+    def test_residuo_obsoleto_se_busta_di_anno_passato(self):
+        dm = DataManager()
+        assert dm.residuo_ap_obsoleto(date(2027, 1, 15)) is False   # nessuna busta importata
+        dm.res_ap_periodo = (2026, 12)
+        assert dm.residuo_ap_obsoleto(date(2026, 12, 31)) is False
+        assert dm.residuo_ap_obsoleto(date(2027, 1, 1)) is True

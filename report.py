@@ -33,7 +33,7 @@ def riga_saldo_html(label: str, r: Dict[str, float]) -> str:
     )
     ac_restante = r.get('ac_restante', r.get('maturato_netto', 0.0))
     ap_iniziale = r.get('res_ap_iniziale', r.get('res_ap', 0))
-    ap_usato = r.get('ap_scalato_totale', r.get('ap_scalato_anno_precedente', 0))
+    ap_usato = r.get('ap_scalato_totale', 0)
     return (
         f"<tr><td class='tipo'><b>{html.escape(label)}</b></td>"
         f"<td>{utils.format_ore_decimali(r.get('diritto', 0))}</td>"

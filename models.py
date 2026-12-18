@@ -600,27 +600,16 @@ class DataManager:
 
         god_f_cal, god_p_cal = 0.0, 0.0
         god_f_totale, god_p_totale = 0.0, 0.0
-        god_f_anno_precedente, god_p_anno_precedente = 0.0, 0.0
         futuri_f_ore, futuri_p_ore = 0.0, 0.0
-        anno_precedente = oggi.year - 1
         data_rif_tuple = (oggi.year, oggi.month, oggi.day)
 
         # Unisce storico reale e calendario collettivo
         assenze = self.assenze_effettive_e_programmate()
 
         for x in assenze:
-            anno_assenza = x["data"].year()
-
-            # Le assenze dell'anno precedente scaricano il Residuo AP inserito/importato
-            if anno_assenza == anno_precedente:
-                if x["tipo"] == config.TIPO_FERIE:
-                    god_f_anno_precedente += x["ore"]
-                elif x["tipo"] == config.TIPO_PAR:
-                    god_p_anno_precedente += x["ore"]
-                continue
-
-            # Il calcolo del maturato/usato dell'anno corrente resta limitato all'anno corrente
-            if anno_assenza != oggi.year:
+            # Il Residuo AP vale all'1/1 dell'anno corrente (gia' al netto degli anni precedenti):
+            # contano solo le assenze dell'anno corrente.
+            if x["data"].year() != oggi.year:
                 continue
 
             data_item_tuple = (x["data"].year(), x["data"].month(), x["data"].day())
@@ -648,18 +637,11 @@ class DataManager:
         god_f_normale = max(0.0, god_f_totale - god_f_cal)
         god_p_normale = max(0.0, god_p_totale - god_p_cal)
 
-        res_ap_ferie_corretto = self.res_ap_ferie - god_f_anno_precedente
-        res_ap_par_corretto = self.res_ap_par - god_p_anno_precedente
-
         risultato_ferie = calc.fifo_avanzato(
-            sp_ferie, res_ap_ferie_corretto, mat_f, god_f_normale, god_f_cal,
-            ap_scalato_anno_precedente=god_f_anno_precedente,
-            res_ap_iniziale=self.res_ap_ferie
+            sp_ferie, self.res_ap_ferie, mat_f, god_f_normale, god_f_cal
         )
         risultato_par = calc.fifo_avanzato(
-            sp_par, res_ap_par_corretto, mat_p, god_p_normale, god_p_cal,
-            ap_scalato_anno_precedente=god_p_anno_precedente,
-            res_ap_iniziale=self.res_ap_par
+            sp_par, self.res_ap_par, mat_p, god_p_normale, god_p_cal
         )
 
         self._applica_futuri_cascata(risultato_ferie, futuri_f_ore, includi_futuri)
@@ -724,6 +706,11 @@ class DataManager:
 
         righe.sort(key=lambda x: (x["data"], x["tipo"], x.get("origine", "")))
         return righe
+
+    def residuo_ap_obsoleto(self, oggi: Optional[date] = None) -> bool:
+        """True se il Residuo AP importato e' di una busta di un anno passato (vale all'1/1 di quell'anno)."""
+        oggi = oggi or date.today()
+        return self.res_ap_periodo is not None and self.res_ap_periodo[0] < oggi.year
 
     def importa_dati_busta(self, dati: Dict[str, Any]) -> Tuple[int, List[str]]:
         """Unisce nello storico i dati letti da una busta (output di BustaPageParser.parse).
@@ -932,24 +919,17 @@ class CalcolatoreLogica:
 
     @staticmethod
     def fifo_avanzato(diritto: float, res_ap: float, maturato: float,
-                      goduto_normale: float, goduto_cal: float,
-                      ap_scalato_anno_precedente: float = 0.0,
-                      res_ap_iniziale: Optional[float] = None) -> Dict[str, float]:
+                      goduto_normale: float, goduto_cal: float) -> Dict[str, float]:
         """
         Esegue lo scarico delle ore privilegiando il Residuo AP prima del Maturato corrente.
 
         Nota importante:
-        - res_ap è il Residuo AP effettivo da usare nel calcolo, già corretto con eventuali
-          assenze dell'anno precedente presenti in calendario/storico.
-        - res_ap_iniziale è il valore inserito/importato, usato solo per visualizzazione.
+        - res_ap è il Residuo AP all'1/1 dell'anno corrente (già al netto degli anni precedenti).
         - le assenze a calendario (goduto_cal) scalano sempre il maturato corrente.
         """
-        if res_ap_iniziale is None:
-            res_ap_iniziale = res_ap
-
         maturato_netto = maturato - goduto_cal
 
-        # Se il residuo AP è già negativo dopo lo scarico dell'anno precedente,
+        # Se il residuo AP è negativo,
         # non deve generare un consumo AP negativo sulle assenze dell'anno corrente.
         consumo_ap = min(goduto_normale, max(res_ap, 0.0))
         res_ap_netto = res_ap - consumo_ap
@@ -960,14 +940,13 @@ class CalcolatoreLogica:
 
         goduto_totale = goduto_normale + goduto_cal
         presunto_fine_anno = res_ap + diritto - goduto_totale
-        ap_scalato_totale = ap_scalato_anno_precedente + consumo_ap
+        ap_scalato_totale = consumo_ap
         ac_usato = goduto_cal + consumo_mat
         ac_restante = maturato - ac_usato
 
         return {
             "diritto": diritto,
-            "res_ap_iniziale": res_ap_iniziale,
-            "ap_scalato_anno_precedente": ap_scalato_anno_precedente,
+            "res_ap_iniziale": res_ap,
             "ap_scalato_anno_corrente": consumo_ap,
             "ap_scalato_totale": ap_scalato_totale,
             "res_ap": res_ap,

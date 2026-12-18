@@ -134,7 +134,7 @@ QLabel#lbl_legenda {{
     font-size: 12px;
     color: #334155;
 }}
-QLabel#lbl_badge_futuri {{
+QLabel#lbl_badge_futuri, QLabel#lbl_avviso_residuo {{
     background-color: {SEMANTIC_WARNING_BG};
     color: {SEMANTIC_WARNING_TEXT};
     border: 1px solid #f59e0b;
