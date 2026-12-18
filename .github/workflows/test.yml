@@ -9,7 +9,7 @@ on:
 jobs:
   test:
     name: Esegui Test (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest (26.04) non ha Python 3.9 per setup-python
     strategy:
       fail-fast: false
       matrix:
