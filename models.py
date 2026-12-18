@@ -598,38 +598,12 @@ class DataManager:
         sp_ferie, sp_par = calc.calcola_spettanze(data_assunzione, includi_patrono, data_riferimento=oggi)
         mesi = calc.calcola_mesi_maturati(data_assunzione, oggi)
 
-        god_f_cal, god_p_cal = 0.0, 0.0
-        god_f_totale, god_p_totale = 0.0, 0.0
-        futuri_f_ore, futuri_p_ore = 0.0, 0.0
-        data_rif_tuple = (oggi.year, oggi.month, oggi.day)
+        god = self._goduto_anno(oggi.year, oggi)
+        god_f_totale, god_f_cal, futuri_f_ore = god[config.TIPO_FERIE]
+        god_p_totale, god_p_cal, futuri_p_ore = god[config.TIPO_PAR]
 
-        # Unisce storico reale e calendario collettivo
-        assenze = self.assenze_effettive_e_programmate()
-
-        for x in assenze:
-            # Il Residuo AP vale all'1/1 dell'anno corrente (gia' al netto degli anni precedenti):
-            # contano solo le assenze dell'anno corrente.
-            if x["data"].year() != oggi.year:
-                continue
-
-            data_item_tuple = (x["data"].year(), x["data"].month(), x["data"].day())
-            if data_item_tuple > data_rif_tuple:
-                if x["tipo"] == config.TIPO_FERIE:
-                    futuri_f_ore += x["ore"]
-                elif x["tipo"] == config.TIPO_PAR:
-                    futuri_p_ore += x["ore"]
-                continue
-
-            is_cal = self.calendario.is_collettivo(x["data"]) or x.get("origine") == "Calendario"
-
-            if x["tipo"] == config.TIPO_FERIE:
-                god_f_totale += x["ore"]
-                if is_cal:
-                    god_f_cal += x["ore"]
-            elif x["tipo"] == config.TIPO_PAR:
-                god_p_totale += x["ore"]
-                if is_cal:
-                    god_p_cal += x["ore"]
+        # Residuo AP all'1/1 dell'anno corrente (riportato dal saldo di fine anno se l'ultima busta e' vecchia)
+        res_ap_ferie, res_ap_par = self.res_ap_a_inizio_anno(oggi.year, data_assunzione, includi_patrono)
 
         mat_f = (sp_ferie / 12.0) * mesi
         mat_p = (sp_par / 12.0) * mesi
@@ -638,10 +612,10 @@ class DataManager:
         god_p_normale = max(0.0, god_p_totale - god_p_cal)
 
         risultato_ferie = calc.fifo_avanzato(
-            sp_ferie, self.res_ap_ferie, mat_f, god_f_normale, god_f_cal
+            sp_ferie, res_ap_ferie, mat_f, god_f_normale, god_f_cal
         )
         risultato_par = calc.fifo_avanzato(
-            sp_par, self.res_ap_par, mat_p, god_p_normale, god_p_cal
+            sp_par, res_ap_par, mat_p, god_p_normale, god_p_cal
         )
 
         self._applica_futuri_cascata(risultato_ferie, futuri_f_ore, includi_futuri)
@@ -651,6 +625,60 @@ class DataManager:
             "ferie": risultato_ferie,
             "par": risultato_par
         }
+
+    def _goduto_anno(self, anno: int, rif: date) -> Dict[str, Tuple[float, float, float]]:
+        """Ore per tipo nell'`anno`: {tipo: (goduto totale fino a `rif`, di cui a calendario, future dopo `rif`)}.
+
+        Il Residuo AP vale all'1/1 dell'anno (gia' al netto degli anni precedenti): contano solo
+        le assenze dell'anno richiesto.
+        """
+        totale = {config.TIPO_FERIE: [0.0, 0.0, 0.0], config.TIPO_PAR: [0.0, 0.0, 0.0]}
+        rif_tuple = (rif.year, rif.month, rif.day)
+        for x in self.assenze_effettive_e_programmate():
+            if x["data"].year() != anno or x["tipo"] not in totale:
+                continue
+            voce = totale[x["tipo"]]
+            if (x["data"].year(), x["data"].month(), x["data"].day()) > rif_tuple:
+                voce[2] += x["ore"]
+                continue
+            voce[0] += x["ore"]
+            if self.calendario.is_collettivo(x["data"]) or x.get("origine") == "Calendario":
+                voce[1] += x["ore"]
+        return {tipo: (v[0], v[1], v[2]) for tipo, v in totale.items()}
+
+    def _saldi_fine_anno(
+        self, anno: int, res_ap_ferie: float, res_ap_par: float, data_assunzione: date, includi_patrono: bool
+    ) -> Tuple[float, float]:
+        """Saldo (AP + maturato - goduto) di Ferie e PAR al 31/12/`anno`, dicembre incluso."""
+        calc = CalcolatoreLogica()
+        fine = date(anno, 12, 31)
+        sp_ferie, sp_par = calc.calcola_spettanze(data_assunzione, includi_patrono, data_riferimento=fine)
+        mesi = calc.calcola_mesi_maturati(data_assunzione, fine, a_fine_anno=True)
+        god = self._goduto_anno(anno, fine)
+        saldi = []
+        voci = ((sp_ferie, res_ap_ferie, config.TIPO_FERIE), (sp_par, res_ap_par, config.TIPO_PAR))
+        for diritto, res_ap, tipo in voci:
+            totale, cal, _ = god[tipo]
+            saldi.append(CalcolatoreLogica.fifo_avanzato(
+                diritto, res_ap, diritto / 12.0 * mesi, max(0.0, totale - cal), cal
+            )["saldo"])
+        return saldi[0], saldi[1]
+
+    def res_ap_a_inizio_anno(
+        self, anno: int, data_assunzione: date, includi_patrono: bool
+    ) -> Tuple[float, float]:
+        """Residui AP (Ferie, PAR) all'1/1 di `anno`.
+
+        Il residuo importato/inserito vale all'1/1 dell'anno della sua busta. Se quell'anno e'
+        precedente ad `anno`, viene riportato avanti anno per anno col saldo di fine anno
+        (calcolato fino a dicembre); la busta di gennaio lo confermera' o lo correggera'.
+        """
+        ferie, par = self.res_ap_ferie, self.res_ap_par
+        if self.res_ap_periodo is None:
+            return ferie, par
+        for k in range(self.res_ap_periodo[0], anno):
+            ferie, par = self._saldi_fine_anno(k, ferie, par, data_assunzione, includi_patrono)
+        return ferie, par
 
     @staticmethod
     def _applica_futuri_cascata(
@@ -707,16 +735,31 @@ class DataManager:
         righe.sort(key=lambda x: (x["data"], x["tipo"], x.get("origine", "")))
         return righe
 
-    def residuo_ap_obsoleto(self, oggi: Optional[date] = None) -> bool:
-        """True se il Residuo AP importato e' di una busta di un anno passato (vale all'1/1 di quell'anno)."""
+    def residuo_ap_riportato(self, oggi: Optional[date] = None) -> bool:
+        """True se il Residuo AP importato e' di un anno passato e quindi viene riportato col saldo di fine anno."""
         oggi = oggi or date.today()
         return self.res_ap_periodo is not None and self.res_ap_periodo[0] < oggi.year
+
+    def _confronta_con_saldo_fine_anno(self, anno: int, dati: Dict[str, Any]) -> List[str]:
+        """Avvisi se il Res.AP di una busta dell'`anno` differisce dal saldo calcolato a fine anno precedente."""
+        attesi = self.res_ap_a_inizio_anno(anno, date.fromisoformat(self.data_assunzione), self.includi_patrono)
+        avvisi = []
+        for nome, atteso in (("ferie", attesi[0]), ("par", attesi[1])):
+            if dati.get(nome) and abs(dati[nome]["res_ap"] - atteso) > 0.02:
+                busta = utils.format_ore_decimali(dati[nome]["res_ap"])
+                avvisi.append(
+                    f"Res.AP {nome.upper()} della busta ({busta}) diverso dal saldo calcolato a fine {anno - 1} "
+                    f"({utils.format_ore_decimali(atteso)}): controlla di aver importato tutte le buste fino a dicembre"
+                )
+        return avvisi
 
     def importa_dati_busta(self, dati: Dict[str, Any]) -> Tuple[int, List[str]]:
         """Unisce nello storico i dati letti da una busta (output di BustaPageParser.parse).
 
         Il Residuo AP viene aggiornato solo se la busta e' piu' recente dell'ultima gia' importata
         (importare i PDF in ordine sparso non deve far tornare indietro il residuo).
+        Se la busta e' di un anno successivo all'ultimo residuo (es. gennaio), il suo Res.AP viene
+        confrontato col saldo di fine anno calcolato fino a dicembre: devono coincidere.
 
         Returns:
             Tuple[int, List[str]]: (numero di assenze nuove, avvisi da mostrare all'utente).
@@ -732,6 +775,9 @@ class DataManager:
             avvisi.append("Residuo AP non trovato per " + (
                 "Ferie e PAR" if dati.get("ferie") is None and dati.get("par") is None
                 else "Ferie" if dati.get("ferie") is None else "PAR"))
+
+        if periodo and self.res_ap_periodo and periodo[0] > self.res_ap_periodo[0] and self.data_assunzione_impostata:
+            avvisi += self._confronta_con_saldo_fine_anno(periodo[0], dati)
 
         if dati.get("ferie") or dati.get("par"):
             if periodo and (self.res_ap_periodo is None or periodo > self.res_ap_periodo):
@@ -862,11 +908,15 @@ class CalcolatoreLogica:
     """Classe dedicata al calcolo di ratei, spettanze e logiche di scalamento (FIFO)."""
 
     @staticmethod
-    def calcola_mesi_maturati(data_assunzione: date, data_calcolo: date) -> int:
-        """Calcola quanti mesi ha maturato il dipendente nell'anno corrente."""
+    def calcola_mesi_maturati(data_assunzione: date, data_calcolo: date, a_fine_anno: bool = False) -> int:
+        """Calcola quanti mesi ha maturato il dipendente nell'anno di `data_calcolo`.
+
+        Di norma conta i mesi chiusi prima del mese corrente; con `a_fine_anno` conta tutti e 12
+        (saldo finale dell'anno, dicembre incluso).
+        """
         if data_assunzione > data_calcolo:
             return 0
-        mesi_chiusi = data_calcolo.month - 1
+        mesi_chiusi = 12 if a_fine_anno else data_calcolo.month - 1
         if data_assunzione.year == data_calcolo.year:
             mesi_lavorati = mesi_chiusi - data_assunzione.month + 1
             if data_assunzione.day > 15:

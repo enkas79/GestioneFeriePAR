@@ -1202,13 +1202,13 @@ class CalcolatoreFeriePAR(QMainWindow):
             QMessageBox.critical(self, "Errore", f"Impossibile calcolare i saldi: {e}")
 
     def _aggiorna_avviso_residuo(self, oggi: date) -> None:
-        """Avvisa se il Residuo AP viene da una busta di un anno passato: va importata quella dell'anno corrente."""
-        obsoleto = self.dm.residuo_ap_obsoleto(oggi)
-        if obsoleto:
+        """Avvisa se il Residuo AP e' stato riportato dal saldo di fine anno e non ancora confermato da una busta."""
+        riportato = self.dm.residuo_ap_riportato(oggi)
+        if riportato:
             self.lbl_avviso_residuo.setText(
-                f"Residuo AP all'1/1/{self.dm.res_ap_periodo[0]}: importa una busta {oggi.year}"
+                f"Residuo AP riportato dal saldo di fine {oggi.year - 1}: importa la busta di gennaio per confermarlo"
             )
-        self.lbl_avviso_residuo.setVisible(obsoleto)
+        self.lbl_avviso_residuo.setVisible(riportato)
 
     def _aggiorna_badge_futuri(self, includi_futuri: bool) -> None:
         """Mostra o nasconde il badge informativo quando i futuri sono inclusi."""
@@ -1414,21 +1414,29 @@ class CalcolatoreFeriePAR(QMainWindow):
             )
 
     def modifica_manuale_residui(self) -> None:
+        """Modifica a mano i residui AP, intesi all'1/1 dell'anno corrente (partendo dai valori oggi in uso)."""
+        qd = self.date_assunzione.date()
+        res_f, res_p = self.dm.res_ap_a_inizio_anno(
+            date.today().year, date(qd.year(), qd.month(), qd.day()), self.check_patrono.isChecked()
+        )
         val_f, ok1 = QInputDialog.getDouble(
-            self, "Modifica Ferie Res.AP", "Residuo Anno Prec. Ferie (HH,MM):",
-            utils.decimal_to_hhmm(self.dm.res_ap_ferie), -1000, 3000, 2
+            self, "Modifica Ferie Res.AP", "Residuo Anno Prec. Ferie all'1/1 (HH,MM):",
+            utils.decimal_to_hhmm(res_f), -1000, 3000, 2
         )
         if ok1:
-            self.dm.res_ap_ferie = utils.hhmm_to_decimal(val_f)
+            res_f = utils.hhmm_to_decimal(val_f)
 
         val_p, ok2 = QInputDialog.getDouble(
-            self, "Modifica PAR Res.AP", "Residuo Anno Prec. PAR (HH,MM):",
-            utils.decimal_to_hhmm(self.dm.res_ap_par), -1000, 3000, 2
+            self, "Modifica PAR Res.AP", "Residuo Anno Prec. PAR all'1/1 (HH,MM):",
+            utils.decimal_to_hhmm(res_p), -1000, 3000, 2
         )
         if ok2:
-            self.dm.res_ap_par = utils.hhmm_to_decimal(val_p)
+            res_p = utils.hhmm_to_decimal(val_p)
 
         if ok1 or ok2:
+            self.dm.res_ap_ferie, self.dm.res_ap_par = res_f, res_p
+            # Valore manuale = residuo all'1/1 dell'anno corrente; qualsiasi busta di quest'anno lo puo' sostituire.
+            self.dm.res_ap_periodo = (date.today().year, 0)
             self.cancella_cache_e_ricalcola()
 
     def toggle_periodo(self) -> None:

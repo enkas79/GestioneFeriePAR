@@ -834,9 +834,51 @@ class TestResiduoApAllUnoGennaio:
         assert r["ap_scalato_totale"] == 8.0   # solo l'assenza del 2026
         assert r["res_ap_netto"] == 32.0
 
-    def test_residuo_obsoleto_se_busta_di_anno_passato(self):
+    def test_residuo_riportato_se_busta_di_anno_passato(self):
         dm = DataManager()
-        assert dm.residuo_ap_obsoleto(date(2027, 1, 15)) is False   # nessuna busta importata
+        assert dm.residuo_ap_riportato(date(2027, 1, 15)) is False   # nessuna busta importata
         dm.res_ap_periodo = (2026, 12)
-        assert dm.residuo_ap_obsoleto(date(2026, 12, 31)) is False
-        assert dm.residuo_ap_obsoleto(date(2027, 1, 1)) is True
+        assert dm.residuo_ap_riportato(date(2026, 12, 31)) is False
+        assert dm.residuo_ap_riportato(date(2027, 1, 1)) is True
+
+
+class TestRiportoResiduoApFineAnno:
+    """A cavallo d'anno il Res.AP del nuovo anno e' il saldo di fine anno (dicembre incluso)
+    e deve coincidere col Res.AP della busta di gennaio."""
+
+    @staticmethod
+    def _dm_2026():
+        dm = DataManager()
+        dm.data_assunzione, dm.data_assunzione_impostata, dm.includi_patrono = "2018-01-01", True, False
+        dm.res_ap_ferie, dm.res_ap_par, dm.res_ap_periodo = 40.0, 8.0, (2026, 12)
+        dm.storico_assenze.append({"data": QDate(2026, 3, 10), "tipo": config.TIPO_FERIE, "ore": 16.0})
+        dm.storico_assenze.append({"data": QDate(2026, 12, 22), "tipo": config.TIPO_PAR, "ore": 8.0})
+        return dm
+
+    def test_saldo_fine_anno_include_dicembre(self):
+        # Ferie: 40 AP + 160 maturato (12 mesi) - 16 = 184; PAR: 8 AP + 104 - 8 (22/12) = 104
+        assert self._dm_2026().res_ap_a_inizio_anno(2027, date(2018, 1, 1), False) == (184.0, 104.0)
+
+    def test_calcola_saldi_usa_il_residuo_riportato(self):
+        r = self._dm_2026().calcola_saldi(date(2018, 1, 1), False, oggi=date(2027, 2, 1))
+        assert r["ferie"]["res_ap_iniziale"] == 184.0
+        assert r["par"]["res_ap_iniziale"] == 104.0
+        assert r["ferie"]["ap_scalato_totale"] == 0.0   # le assenze 2026 sono gia' nel saldo riportato
+
+    def test_busta_di_gennaio_coerente_nessun_avviso(self):
+        dm = self._dm_2026()
+        busta = TestImportaDatiBusta._busta(2027, 1, 184.0, 104.0)
+        _, avvisi = dm.importa_dati_busta(busta)
+        assert avvisi == []
+        assert (dm.res_ap_ferie, dm.res_ap_par, dm.res_ap_periodo) == (184.0, 104.0, (2027, 1))
+
+    def test_busta_di_gennaio_diversa_avvisa_e_vince_la_busta(self):
+        dm = self._dm_2026()
+        _, avvisi = dm.importa_dati_busta(TestImportaDatiBusta._busta(2027, 1, 180.0, 104.0))
+        assert len(avvisi) == 1 and "FERIE" in avvisi[0]
+        assert dm.res_ap_ferie == 180.0
+
+    def test_senza_busta_importata_il_residuo_non_viene_riportato(self):
+        dm = DataManager()
+        dm.res_ap_ferie = 48.0   # inserito a mano: vale per l'anno corrente
+        assert dm.res_ap_a_inizio_anno(2027, date(2018, 1, 1), False) == (48.0, 0.0)
