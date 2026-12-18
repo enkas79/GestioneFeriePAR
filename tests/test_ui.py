@@ -257,6 +257,7 @@ class TestCalcolatoreFeriePAR:
     def test_notifica_aggiornamento_senza_crash(self, qtbot):
         """Verifica che la notifica di aggiornamento in PyQt6 non sollevi AttributeError su setButtonText."""
         from PyQt6.QtWidgets import QMessageBox
+        from models import EsitoAggiornamento
         from ui import CalcolatoreFeriePAR
 
         window = CalcolatoreFeriePAR()
@@ -272,7 +273,9 @@ class TestCalcolatoreFeriePAR:
             return int(QMessageBox.StandardButton.No)
 
         with patch.object(QMessageBox, "exec", fake_exec):
-            window._on_update_check_finito(True, "v9.9.9", "https://example.com")
+            window._on_update_check_finito(
+                EsitoAggiornamento(disponibile=True, versione="v9.9.9", url="https://example.com", changelog="- fix")
+            )
 
         assert captured["yes"] == "Scarica Ora"
         assert captured["no"] == "Più Tardi"
@@ -282,23 +285,128 @@ class TestCalcolatoreFeriePAR:
 class TestDialog:
     """Test per dialoghi della UI."""
 
-    def test_dialog_calendario(self, qtbot):
-        """Test dialogo calendario."""
+    def test_dialog_calendario_chiede_conferma_prima_di_salvare(self, qtbot):
+        from PyQt6.QtWidgets import QMessageBox
+        from dialogs import CalendarioCollettivoDialog
+
+        chiamate = []
+        dlg = CalendarioCollettivoDialog(None, "", lambda testo: chiamate.append(testo) or 3)
+        qtbot.addWidget(dlg)
+        dlg.txt_edit.setPlainText("Ferie collettive il 10 agosto 2026")
+
+        with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.No):
+            dlg._on_salva()
+        assert chiamate == []
+
+        with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(QMessageBox, "information"):
+            dlg._on_salva()
+        assert chiamate == ["Ferie collettive il 10 agosto 2026"]
+
+
+@pytest.mark.skipif(not (HAS_PYQT6 and HAS_PYTEST_QT), reason="Richiede PyQt6 e pytest-qt")
+class TestAvvioESalvataggio:
+    """Il file dati esistente non deve essere sovrascritto se non e' stato letto."""
+
+    PASSWORD = "segreta"
+
+    def _crea_file_cifrato(self):
+        from models import DataManager
+        dm = DataManager(self.PASSWORD)
+        dm.salva("Mario Rossi", "7", "2018-01-01", True)
+
+    def test_password_errata_poi_corretta(self, qtbot):
+        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+        from ui import CalcolatoreFeriePAR
+
+        self._crea_file_cifrato()
+        with patch.object(QInputDialog, "getText", side_effect=[("sbagliata", True), (self.PASSWORD, True)]), \
+                patch.object(QMessageBox, "critical") as critical:
+            window = CalcolatoreFeriePAR()
+        qtbot.addWidget(window)
+
+        critical.assert_called_once()
+        assert window.dm.nominativo == "Mario Rossi"
+        assert window.dm.salvataggio_bloccato == ""
+
+    def test_password_annullata_blocca_il_salvataggio(self, qtbot):
+        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+        from ui import CalcolatoreFeriePAR
+
+        self._crea_file_cifrato()
+        with open(config.FILE_DATI, "rb") as f:
+            originale = f.read()
+
+        with patch.object(QInputDialog, "getText", return_value=("", False)), \
+                patch.object(QMessageBox, "warning"):
+            window = CalcolatoreFeriePAR()
+        qtbot.addWidget(window)
+
+        window.txt_nominativo.setText("Altro")
+        assert window.dm.salvataggio_bloccato
+        assert window.salva_dati_su_file() is False
+        with open(config.FILE_DATI, "rb") as f:
+            assert f.read() == originale
+
+    def test_file_illeggibile_blocca_il_salvataggio(self, qtbot):
+        from PyQt6.QtWidgets import QMessageBox
+        from ui import CalcolatoreFeriePAR
+
+        with open(config.FILE_DATI, "w", encoding="utf-8") as f:
+            f.write("{non json")
+
+        with patch.object(QMessageBox, "warning"):
+            window = CalcolatoreFeriePAR()
+        qtbot.addWidget(window)
+
+        assert window.dm.salvataggio_bloccato
+        window.txt_nominativo.setText("Mario")
+        assert window.salva_dati_su_file() is False
+        with open(config.FILE_DATI, encoding="utf-8") as f:
+            assert f.read() == "{non json"
+
+    def test_data_assunzione_di_default_va_confermata(self, qtbot):
+        from PyQt6.QtCore import QDate
         from ui import CalcolatoreFeriePAR
 
         window = CalcolatoreFeriePAR()
         qtbot.addWidget(window)
+        window.txt_nominativo.setText("Mario")
 
-        # Apri dialogo calendario
-        window.apri_dialog_calendario()
-
-        # Verifica che il dialogo sia stato creato (non possiamo testare l'interazione completa senza UI reale)
-        assert True  # Placeholder per test futuri
+        assert window.salva_dati_su_file() is False
+        window.date_assunzione.setDate(QDate(2018, 1, 1))
+        assert window.salva_dati_su_file() is True
 
 
 @pytest.mark.skipif(not (HAS_PYQT6 and HAS_PYTEST_QT), reason="Richiede PyQt6 e pytest-qt")
 class TestImportazioneBuste:
-    """Test per importazione buste paga."""
+    """Test per importazione buste paga (lettura in thread separato)."""
+
+    def test_importa_busta_da_file_di_testo(self, qtbot, tmp_path):
+        from PyQt6.QtCore import QDate
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        from ui import CalcolatoreFeriePAR
+
+        # Testo sintetico nel formato atteso dal parser (non e' un cedolino reale)
+        busta = tmp_path / "busta.txt"
+        busta.write_text("FERIE Res.AP 40,00\nP.A.R. Res.AP 20,00\nGIUGNO 2026\n10F 132 8,00\n", encoding="utf-8")
+        vuota = tmp_path / "vuota.txt"
+        vuota.write_text("niente di utile", encoding="utf-8")
+
+        window = CalcolatoreFeriePAR()
+        qtbot.addWidget(window)
+
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(busta), str(vuota)], "")), \
+                patch.object(QMessageBox, "information") as info:
+            window.importa_busta_paga()
+            qtbot.waitUntil(lambda: window._import_worker is None, timeout=5000)
+
+        assert (window.dm.res_ap_ferie, window.dm.res_ap_par) == (40.0, 20.0)
+        assert window.dm.res_ap_periodo == (2026, 6)
+        assert [a["data"] for a in window.dm.storico_assenze] == [QDate(2026, 6, 10)]
+        messaggio = info.call_args[0][2]
+        assert "Elaborati 2 file" in messaggio
+        assert "vuota.txt" in messaggio  # avviso: nessun dato riconosciuto
 
     def test_importa_busta_paga_no_pypdf(self, qtbot):
         """Test importazione buste paga senza pypdf."""
@@ -310,7 +418,4 @@ class TestImportazioneBuste:
 
         # Se pypdf non è installato, il pulsante dovrebbe essere disabilitato
         if not HAS_PYPDF:
-            for child in window.findChildren(window.btn_import.__class__):
-                if child.text() == "Carica Buste Paga":
-                    assert child.isEnabled() is False
-                    break
+            assert window.btn_import.isEnabled() is False

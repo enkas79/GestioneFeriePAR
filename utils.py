@@ -4,7 +4,28 @@ Fornisce funzioni per la manipolazione delle stringhe, conversione ore
 e calcolo delle festività nazionali italiane.
 """
 
+from functools import lru_cache
+from typing import Tuple
+
 from PyQt6.QtCore import QDate
+
+
+@lru_cache(maxsize=None)
+def _pasquetta(year: int) -> Tuple[int, int]:
+    """Restituisce (mese, giorno) del Lunedi' dell'Angelo (algoritmo di Gauss)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l_val = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l_val) // 451
+    mp = (h + l_val - 7 * m + 114) // 31
+    dp = ((h + l_val - 7 * m + 114) % 31) + 1
+    pasquetta = QDate(year, mp, dp).addDays(1)
+    return pasquetta.month(), pasquetta.day()
+
 
 def parse_numero_it(s: str) -> float:
     """
@@ -104,8 +125,8 @@ def is_giorno_festivo(dq: QDate) -> bool:
         bool: True se è un giorno festivo, altrimenti False.
     """
     day, month, year = dq.day(), dq.month(), dq.year()
-    # In Qt, dayOfWeek() restituisce: 0=Domenica, 1=Lunedì, ..., 6=Sabato
-    if dq.dayOfWeek() == 0 or dq.dayOfWeek() >= 6:
+    # In Qt, dayOfWeek() restituisce 1=Lunedi' ... 6=Sabato, 7=Domenica
+    if dq.dayOfWeek() >= 6:
         return True
 
     festivita_fisse = [
@@ -115,15 +136,4 @@ def is_giorno_festivo(dq: QDate) -> bool:
     if (day, month) in festivita_fisse:
         return True
 
-    # Calcolo Pasquetta (Algoritmo di Gauss)
-    a, b, c = year % 19, year // 100, year % 100
-    d, e = b // 4, b % 4
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = c // 4, c % 4
-    l_val = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * l_val) // 451
-    mp = (h + l_val - 7 * m + 114) // 31
-    dp = ((h + l_val - 7 * m + 114) % 31) + 1
-    return dq == QDate(year, mp, dp).addDays(1)
+    return (month, day) == _pasquetta(year)

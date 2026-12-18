@@ -14,6 +14,7 @@ import urllib.request
 import urllib.error
 import base64
 import hashlib
+from dataclasses import dataclass
 from datetime import date
 from typing import Dict, List, Optional, Set, Tuple, Any
 from PyQt6.QtCore import QDate
@@ -115,55 +116,66 @@ class EncryptionManager:
             return False
 
 
+@dataclass
+class EsitoAggiornamento:
+    """Risultato del controllo aggiornamenti (errore valorizzato se il controllo e' fallito)."""
+    disponibile: bool = False
+    versione: str = ""
+    url: str = ""
+    changelog: str = ""
+    errore: str = ""
+
+
 class UpdateManager:
     """Gestisce il controllo degli aggiornamenti interrogando le API di GitHub Releases."""
 
-    @staticmethod
-    def check_for_updates() -> Tuple[bool, str, str]:
-        """
-        Verifica la presenza di una nuova release su GitHub confrontando i Tag.
+    TIMEOUT_SECONDI = 10
 
-        Returns:
-            Tuple[bool, str, str]: (Aggiornamento disponibile, Nuova versione, URL della release)
+    @staticmethod
+    def _parse_version(v: str) -> Tuple[int, int, int]:
+        """Estrae i numeri e li normalizza a 3 componenti ("v1.0" -> (1, 0, 0))."""
+        numeri = re.findall(r'\d+', v)
+        componenti = (list(map(int, numeri)) + [0, 0, 0])[:3]
+        return (componenti[0], componenti[1], componenti[2])
+
+    @staticmethod
+    def check_for_updates() -> EsitoAggiornamento:
+        """Verifica la presenza di una nuova release su GitHub confrontando i Tag.
+
+        Non solleva eccezioni: in caso di problemi restituisce un esito con `errore`.
         """
         try:
             config.logger.info(f"Controllo aggiornamenti da {config.GITHUB_API_URL}")
-            # Creiamo la richiesta aggiungendo uno User-Agent (richiesto dalle API GitHub)
+            # User-Agent richiesto dalle API GitHub
             req = urllib.request.Request(config.GITHUB_API_URL, headers={'User-Agent': 'GestioneFeriePAR'})
 
-            with urllib.request.urlopen(req, timeout=3) as response:
-                if response.status == 200:
-                    data = json.loads(response.read().decode('utf-8'))
-                    latest_version = data.get("tag_name", "").strip()
+            with urllib.request.urlopen(req, timeout=UpdateManager.TIMEOUT_SECONDI) as response:
+                if response.status != 200:
+                    return EsitoAggiornamento(versione=config.APP_VERSION, errore=f"Risposta GitHub {response.status}")
+                data = json.loads(response.read().decode('utf-8'))
 
-                    if not latest_version:
-                        config.logger.warning("Nessun tag di versione trovato nella risposta GitHub.")
-                        return False, config.APP_VERSION, ""
+            latest_version = data.get("tag_name", "").strip()
+            if not latest_version:
+                config.logger.warning("Nessun tag di versione trovato nella risposta GitHub.")
+                return EsitoAggiornamento(versione=config.APP_VERSION, errore="Nessuna versione pubblicata.")
 
-                    # Funzione interna per estrarre i numeri e normalizzarli a 3 componenti
-                    # (es. "v1.0" -> (1, 0, 0), "v2.4.0" -> (2, 4, 0)) per confronti corretti.
-                    def parse_version(v: str) -> Tuple[int, int, int]:
-                        numeri = re.findall(r'\d+', v)
-                        componenti = (list(map(int, numeri)) + [0, 0, 0])[:3]
-                        return (componenti[0], componenti[1], componenti[2])
-
-                    v_latest = parse_version(latest_version)
-                    v_current = parse_version(config.APP_VERSION)
-
-                    # Se la versione su GitHub è maggiore di quella locale
-                    if v_latest > v_current:
-                        html_url = data.get("html_url", config.GITHUB_RELEASES_URL)
-                        config.logger.info(f"Aggiornamento disponibile: {latest_version}")
-                        return True, latest_version, html_url
-                    else:
-                        config.logger.info("Nessun aggiornamento disponibile.")
+            if UpdateManager._parse_version(latest_version) > UpdateManager._parse_version(config.APP_VERSION):
+                config.logger.info(f"Aggiornamento disponibile: {latest_version}")
+                return EsitoAggiornamento(
+                    disponibile=True,
+                    versione=latest_version,
+                    url=data.get("html_url", config.GITHUB_RELEASES_URL),
+                    changelog=(data.get("body") or "").strip(),
+                )
+            config.logger.info("Nessun aggiornamento disponibile.")
+            return EsitoAggiornamento(versione=config.APP_VERSION)
 
         except urllib.error.URLError as e:
             config.logger.warning(f"Errore di rete durante il controllo aggiornamenti: {e}")
+            return EsitoAggiornamento(versione=config.APP_VERSION, errore=f"Connessione a GitHub non riuscita: {e}")
         except Exception as e:
             config.logger.error(f"Errore controllo aggiornamenti: {e}", exc_info=True)
-
-        return False, config.APP_VERSION, ""
+            return EsitoAggiornamento(versione=config.APP_VERSION, errore=f"Errore imprevisto: {e}")
 
 
 class CalendarManager:
@@ -238,7 +250,11 @@ class CalendarManager:
                     break
 
             if mese_trovato:
+                # Toglie numeri che non sono giorni del mese: durate ("2 giorni"), orari ("9:30", "ore 9", "9h")
                 linea_pulita = re.sub(r'\b\d+\s*(gg|giorni)\b', '', linea_lower)
+                linea_pulita = re.sub(
+                    r'\b\d{1,2}[:.]\d{2}\b|\bore\s+\d{1,2}\b|\b\d{1,2}\s*(?:h|ore)\b', '', linea_pulita
+                )
                 giorni = re.findall(r'\b(\d{1,2})\b', linea_pulita)
                 for g_str in giorni:
                     try:
@@ -250,8 +266,11 @@ class CalendarManager:
                     except ValueError:
                         continue
 
-            pattern_numerico = r"\b(\d{1,2})[/\.-](\d{1,2})(?:[/\.-](\d{2,4}))?\b"
-            for d_str, m_str, y_str in re.findall(pattern_numerico, linea_lower):
+            # Senza anno accetta solo "gg/mm": "3-4" o "9.30" sono troppo ambigui (intervalli, orari).
+            pattern_numerico = r"\b(\d{1,2})([/\.-])(\d{1,2})(?:[/\.-](\d{4}|\d{2}))?\b"
+            for d_str, sep, m_str, y_str in re.findall(pattern_numerico, linea_lower):
+                if not y_str and sep != "/":
+                    continue
                 try:
                     d, m = int(d_str), int(m_str)
                     y = int(y_str) if y_str else year_esteso
@@ -321,10 +340,22 @@ class DataManager:
         self.res_ap_ferie: float = 0.0
         self.res_ap_par: float = 0.0
         self.includi_patrono: bool = True
+        # False finche' la data di assunzione e' quella di default: va confermata dall'utente.
+        self.data_assunzione_impostata: bool = False
+        # (anno, mese) dell'ultima busta da cui arriva il Residuo AP: una busta piu' vecchia non lo sovrascrive.
+        self.res_ap_periodo: Optional[Tuple[int, int]] = None
+        # Se valorizzato, salva() rifiuta di scrivere: il file esistente non e' stato letto
+        # e verrebbe sovrascritto con dati vuoti.
+        self.salvataggio_bloccato: str = ""
+        self._backup_fatto: bool = False
         self.storico_assenze: List[Dict[str, Any]] = []
+        self.imposta_password(password)
+        self.reset()
+
+    def imposta_password(self, password: str) -> None:
+        """Imposta (o, se vuota, rimuove) la password di cifratura usata dai prossimi salvataggi."""
         self.password = password
         self.encryption_manager = EncryptionManager(password) if HAS_CRYPTOGRAPHY and password else None
-        self.reset()
 
     def reset(self) -> None:
         """Resetta in memoria tutti i parametri ai valori di default."""
@@ -333,7 +364,9 @@ class DataManager:
         self.data_assunzione = QDate.currentDate().addYears(-5).toString(config.DATE_FORMAT_INTERNAL)
         self.res_ap_ferie = 0.0
         self.res_ap_par = 0.0
+        self.res_ap_periodo = None
         self.includi_patrono = True
+        self.data_assunzione_impostata = False
         self.storico_assenze.clear()
         self.calendario.aggiorna_da_testo("")
 
@@ -351,6 +384,7 @@ class DataManager:
             "data_assunzione": self.data_assunzione,
             "res_ap_ferie_start": self.res_ap_ferie,
             "res_ap_par_start": self.res_ap_par,
+            "res_ap_periodo": list(self.res_ap_periodo) if self.res_ap_periodo else None,
             "includi_patrono": self.includi_patrono,
             "storico_assenze": storico_serial,
             "testo_mail_calendario": self.calendario.testo_mail
@@ -361,9 +395,13 @@ class DataManager:
         self.reset()
         self.nominativo = raw.get("nominativo", "")
         self.matricola = raw.get("matricola", "")
-        self.data_assunzione = raw.get("data_assunzione", self.data_assunzione)
+        if raw.get("data_assunzione"):
+            self.data_assunzione = raw["data_assunzione"]
+            self.data_assunzione_impostata = True
         self.res_ap_ferie = float(raw.get("res_ap_ferie_start", 0.0))
         self.res_ap_par = float(raw.get("res_ap_par_start", 0.0))
+        periodo = raw.get("res_ap_periodo")
+        self.res_ap_periodo = (int(periodo[0]), int(periodo[1])) if periodo else None
         self.includi_patrono = raw.get("includi_patrono", True)
 
         testo_mail = raw.get("testo_mail_calendario", "")
@@ -482,6 +520,7 @@ class DataManager:
         """Carica un database salvato dall'utente e sostituisce completamente i dati correnti."""
         try:
             self._applica_payload(self._leggi_payload_da_file(path))
+            self.salvataggio_bloccato = ""
             return True, ""
         except (OSError, json.JSONDecodeError, ValueError, KeyError) as e:
             return False, str(e)
@@ -490,13 +529,19 @@ class DataManager:
         self, nominativo: str, matricola: str, data_assunzione_str: str, includi_patrono: bool
     ) -> Tuple[bool, str]:
         """Salva i dati correnti sul database predefinito effettuando un backup preventivo."""
+        if self.salvataggio_bloccato:
+            return False, self.salvataggio_bloccato
+
         self.nominativo = nominativo
         self.matricola = matricola
         self.data_assunzione = data_assunzione_str
         self.includi_patrono = includi_patrono
 
         try:
-            self._salva_payload_su_file(config.FILE_DATI, self._crea_payload(), crea_backup=True)
+            # Backup solo al primo salvataggio della sessione: con l'autosalvataggio, uno per salvataggio
+            # riempirebbe in pochi secondi tutte le copie rotanti con lo stesso stato.
+            self._salva_payload_su_file(config.FILE_DATI, self._crea_payload(), crea_backup=not self._backup_fatto)
+            self._backup_fatto = True
             config.logger.info(f"Dati salvati correttamente in {config.FILE_DATI}")
             return True, ""
         except OSError as e:
@@ -519,6 +564,7 @@ class DataManager:
             for percorso in self._percorsi_backup_rotanti():
                 if os.path.exists(percorso):
                     os.remove(percorso)
+            self.salvataggio_bloccato = ""
             return True
         except OSError as e:
             config.logger.error(f"Errore eliminazione file: {e}")
@@ -528,7 +574,7 @@ class DataManager:
         self,
         data_assunzione: date,
         includi_patrono: bool,
-        oggi: date = None,
+        oggi: Optional[date] = None,
         includi_futuri: bool = False,
     ) -> Dict[str, Dict[str, float]]:
         """
@@ -555,7 +601,6 @@ class DataManager:
         god_f_cal, god_p_cal = 0.0, 0.0
         god_f_totale, god_p_totale = 0.0, 0.0
         god_f_anno_precedente, god_p_anno_precedente = 0.0, 0.0
-        god_f_programmato_personale, god_p_programmato_personale = 0.0, 0.0
         futuri_f_ore, futuri_p_ore = 0.0, 0.0
         anno_precedente = oggi.year - 1
         data_rif_tuple = (oggi.year, oggi.month, oggi.day)
@@ -609,14 +654,12 @@ class DataManager:
         risultato_ferie = calc.fifo_avanzato(
             sp_ferie, res_ap_ferie_corretto, mat_f, god_f_normale, god_f_cal,
             ap_scalato_anno_precedente=god_f_anno_precedente,
-            res_ap_iniziale=self.res_ap_ferie,
-            goduto_programmato_personale=god_f_programmato_personale
+            res_ap_iniziale=self.res_ap_ferie
         )
         risultato_par = calc.fifo_avanzato(
             sp_par, res_ap_par_corretto, mat_p, god_p_normale, god_p_cal,
             ap_scalato_anno_precedente=god_p_anno_precedente,
-            res_ap_iniziale=self.res_ap_par,
-            goduto_programmato_personale=god_p_programmato_personale
+            res_ap_iniziale=self.res_ap_par
         )
 
         self._applica_futuri_cascata(risultato_ferie, futuri_f_ore, includi_futuri)
@@ -682,6 +725,51 @@ class DataManager:
         righe.sort(key=lambda x: (x["data"], x["tipo"], x.get("origine", "")))
         return righe
 
+    def importa_dati_busta(self, dati: Dict[str, Any]) -> Tuple[int, List[str]]:
+        """Unisce nello storico i dati letti da una busta (output di BustaPageParser.parse).
+
+        Il Residuo AP viene aggiornato solo se la busta e' piu' recente dell'ultima gia' importata
+        (importare i PDF in ordine sparso non deve far tornare indietro il residuo).
+
+        Returns:
+            Tuple[int, List[str]]: (numero di assenze nuove, avvisi da mostrare all'utente).
+        """
+        avvisi: List[str] = []
+        anno, mese = dati.get("anno"), dati.get("mese")
+        periodo = (anno, mese) if anno and mese else None
+
+        if not periodo:
+            avvisi.append("mese/anno non riconosciuti")
+
+        if dati.get("ferie") is None or dati.get("par") is None:
+            avvisi.append("Residuo AP non trovato per " + (
+                "Ferie e PAR" if dati.get("ferie") is None and dati.get("par") is None
+                else "Ferie" if dati.get("ferie") is None else "PAR"))
+
+        if dati.get("ferie") or dati.get("par"):
+            if periodo and (self.res_ap_periodo is None or periodo > self.res_ap_periodo):
+                if dati.get("ferie"):
+                    self.res_ap_ferie = dati["ferie"]["res_ap"]
+                if dati.get("par"):
+                    self.res_ap_par = dati["par"]["res_ap"]
+                self.res_ap_periodo = periodo
+            elif not periodo and self.res_ap_periodo is None:
+                # Busta senza periodo: nessun confronto possibile, vale solo se non c'e' un residuo datato.
+                if dati.get("ferie"):
+                    self.res_ap_ferie = dati["ferie"]["res_ap"]
+                if dati.get("par"):
+                    self.res_ap_par = dati["par"]["res_ap"]
+            else:
+                avvisi.append("Residuo AP non aggiornato: esiste una busta piu' recente gia' importata")
+
+        aggiunte = 0
+        for g in dati.get("giornate", []):
+            if not any(a["data"] == g["data"] and a["tipo"] == g["tipo"] for a in self.storico_assenze):
+                self.storico_assenze.append(g)
+                aggiunte += 1
+        self.storico_assenze.sort(key=lambda x: x["data"])
+        return aggiunte, avvisi
+
     def esporta_csv(self, path: str) -> bool:
         """Esporta lo storico delle assenze in formato CSV delimitato da punto e virgola."""
         import csv
@@ -746,8 +834,9 @@ class BustaPageParser:
             "mese_str": "", "giornate": []
         }
 
-        pat_f = r"FERIE(?:.|\n){0,60}Res\.?AP\s*(-?[\d\.,]+)"
-        pat_p = r"P\.?A\.?R\.?(?:.|\n){0,60}Res\.?AP\s*(-?[\d\.,]+)"
+        # Quantificatore non greedy: con Ferie e PAR vicini deve prendere il PRIMO "Res.AP" dopo l'etichetta.
+        pat_f = r"\bFERIE\b(?:.|\n){0,60}?Res\.?AP\s*(-?[\d\.,]+)"
+        pat_p = r"\bP\.?A\.?R\b\.?(?:.|\n){0,60}?Res\.?AP\s*(-?[\d\.,]+)"
 
         m = re.search(pat_f, tc, re.IGNORECASE)
         if m:
@@ -845,8 +934,7 @@ class CalcolatoreLogica:
     def fifo_avanzato(diritto: float, res_ap: float, maturato: float,
                       goduto_normale: float, goduto_cal: float,
                       ap_scalato_anno_precedente: float = 0.0,
-                      res_ap_iniziale: Optional[float] = None,
-                      goduto_programmato_personale: float = 0.0) -> Dict[str, float]:
+                      res_ap_iniziale: Optional[float] = None) -> Dict[str, float]:
         """
         Esegue lo scarico delle ore privilegiando il Residuo AP prima del Maturato corrente.
 
@@ -854,54 +942,37 @@ class CalcolatoreLogica:
         - res_ap è il Residuo AP effettivo da usare nel calcolo, già corretto con eventuali
           assenze dell'anno precedente presenti in calendario/storico.
         - res_ap_iniziale è il valore inserito/importato, usato solo per visualizzazione.
-        - goduto_programmato_personale è la quota di FERIE/PAR future inserite manualmente:
-          viene riservata/scalata dal Residuo AP prima di intaccare il maturato corrente.
+        - le assenze a calendario (goduto_cal) scalano sempre il maturato corrente.
         """
         if res_ap_iniziale is None:
             res_ap_iniziale = res_ap
-
-        # Valori difensivi: la quota programmata personale è un sottoinsieme del goduto normale.
-        goduto_programmato_personale = max(0.0, min(goduto_programmato_personale, goduto_normale))
-        goduto_normale_non_programmato = max(0.0, goduto_normale - goduto_programmato_personale)
 
         maturato_netto = maturato - goduto_cal
 
         # Se il residuo AP è già negativo dopo lo scarico dell'anno precedente,
         # non deve generare un consumo AP negativo sulle assenze dell'anno corrente.
-        res_ap_consumabile = max(res_ap, 0.0)
-
-        # Le assenze personali future devono consumare/prenotare prima il Residuo AP.
-        consumo_ap_programmato = min(goduto_programmato_personale, res_ap_consumabile)
-        res_ap_dopo_programmate = res_ap - consumo_ap_programmato
-
-        res_ap_consumabile = max(res_ap_dopo_programmate, 0.0)
-        consumo_ap_normale = min(goduto_normale_non_programmato, res_ap_consumabile)
-        res_ap_netto = res_ap_dopo_programmate - consumo_ap_normale
-
-        consumo_mat_programmato = goduto_programmato_personale - consumo_ap_programmato
-        consumo_mat_normale = goduto_normale_non_programmato - consumo_ap_normale
-        maturato_netto -= (consumo_mat_programmato + consumo_mat_normale)
+        consumo_ap = min(goduto_normale, max(res_ap, 0.0))
+        res_ap_netto = res_ap - consumo_ap
+        consumo_mat = goduto_normale - consumo_ap
+        maturato_netto -= consumo_mat
 
         saldo = res_ap_netto + maturato_netto
 
         goduto_totale = goduto_normale + goduto_cal
         presunto_fine_anno = res_ap + diritto - goduto_totale
-        ap_scalato_anno_corrente = consumo_ap_programmato + consumo_ap_normale
-        ap_scalato_totale = ap_scalato_anno_precedente + ap_scalato_anno_corrente
-        ac_usato = goduto_cal + consumo_mat_programmato + consumo_mat_normale
+        ap_scalato_totale = ap_scalato_anno_precedente + consumo_ap
+        ac_usato = goduto_cal + consumo_mat
         ac_restante = maturato - ac_usato
 
         return {
             "diritto": diritto,
             "res_ap_iniziale": res_ap_iniziale,
             "ap_scalato_anno_precedente": ap_scalato_anno_precedente,
-            "ap_scalato_programmate_personali": consumo_ap_programmato,
-            "ap_scalato_anno_corrente": ap_scalato_anno_corrente,
+            "ap_scalato_anno_corrente": consumo_ap,
             "ap_scalato_totale": ap_scalato_totale,
             "res_ap": res_ap,
             "maturato": maturato,
             "goduto_normale": goduto_normale,
-            "goduto_programmato_personale": goduto_programmato_personale,
             "goduto_cal": goduto_cal,
             "goduto_tot": goduto_totale,
             "ac_usato": ac_usato,
@@ -911,4 +982,3 @@ class CalcolatoreLogica:
             "saldo": saldo,
             "presunto_fine_anno": presunto_fine_anno,
         }
-

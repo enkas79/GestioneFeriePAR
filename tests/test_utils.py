@@ -4,8 +4,7 @@ Test per le funzioni di utilità in utils.py.
 
 import pytest
 
-# Importa il mock per QDate
-from mock_pyqt6 import MockQDate
+from PyQt6.QtCore import QDate
 
 from utils import (
     parse_numero_it,
@@ -118,39 +117,45 @@ class TestIsGiornoFestivo:
     def test_is_giorno_festivo_sabato(self):
         """Test sabato (giorno festivo)."""
         # Sabato: dayOfWeek = 6
-        sabato = MockQDate(2023, 6, 17)
+        sabato = QDate(2023, 6, 17)
         assert is_giorno_festivo(sabato) is True
 
     def test_is_giorno_festivo_domenica(self):
         """Test domenica (giorno festivo)."""
-        # Domenica: dayOfWeek = 0
-        domenica = MockQDate(2023, 6, 18)
+        # Domenica: dayOfWeek = 7 (in Qt 1=lunedi' ... 7=domenica)
+        domenica = QDate(2023, 6, 18)
         assert is_giorno_festivo(domenica) is True
 
     def test_is_giorno_festivo_feriale(self):
         """Test giorno feriale (non festivo)."""
         # Lunedì: dayOfWeek = 1
-        lunedi = MockQDate(2023, 6, 19)
+        lunedi = QDate(2023, 6, 19)
         assert is_giorno_festivo(lunedi) is False
 
     def test_is_giorno_festivo_natale(self):
         """Test Natale (25 dicembre)."""
-        natale = MockQDate(2023, 12, 25)
+        natale = QDate(2023, 12, 25)
         assert is_giorno_festivo(natale) is True
 
     def test_is_giorno_festivo_capodanno(self):
         """Test Capodanno (1 gennaio)."""
-        capodanno = MockQDate(2023, 1, 1)
+        capodanno = QDate(2023, 1, 1)
         assert is_giorno_festivo(capodanno) is True
 
     def test_is_giorno_festivo_pasquetta(self):
         """Test Pasquetta (lunedì dopo Pasqua)."""
         # Pasquetta 2023: 10 aprile (lunedì)
-        pasquetta = MockQDate(2023, 4, 10)
+        pasquetta = QDate(2023, 4, 10)
         assert is_giorno_festivo(pasquetta) is True
 
     def test_is_giorno_festivo_ferragosto(self):
         """Test Ferragosto (15 agosto)."""
         # Ferragosto 2023: 15 agosto (martedì)
-        ferragosto = MockQDate(2023, 8, 15)
+        ferragosto = QDate(2023, 8, 15)
         assert is_giorno_festivo(ferragosto) is True
+
+    def test_pasquetta_anni_diversi(self):
+        """Pasquetta calcolata correttamente anche per anni diversi (e ripetuta dalla cache)."""
+        assert is_giorno_festivo(QDate(2024, 4, 1)) is True   # Pasqua 31/03/2024
+        assert is_giorno_festivo(QDate(2026, 4, 6)) is True   # Pasqua 05/04/2026
+        assert is_giorno_festivo(QDate(2026, 4, 7)) is False

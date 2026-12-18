@@ -1,0 +1,5 @@
+# Dipendenze dirette dell'app. Il lockfile requirements.txt si rigenera con:
+#   uv pip compile requirements.in --universal --python-version 3.9 -o requirements.txt
+PyQt6>=6.4
+pypdf>=3.0
+cryptography>=41.0

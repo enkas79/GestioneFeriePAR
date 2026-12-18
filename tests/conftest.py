@@ -1,54 +1,27 @@
 """
-Configurazione globale per pytest.
+Configurazione globale per pytest: PyQt6 reale (piattaforma offscreen) e dati isolati in cartella temporanea.
 """
 
-import sys
 import os
+import sys
 from datetime import date
 
-# Aggiungi la root del progetto al path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Deve essere impostato prima di creare qualsiasi QApplication (CI/Linux senza display)
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-# Importa il mock per PyQt6 **prima** di qualsiasi altro modulo
-import mock_pyqt6  # noqa: F401
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Ora PyQt6 è mockato, possiamo importare i moduli del progetto
-from unittest.mock import MagicMock
+import pytest  # noqa: E402
+from PyQt6.QtCore import QDate  # noqa: E402
 
-# Crea mock per PyQt6 se non è disponibile
-try:
-    from PyQt6.QtCore import QDate, Qt
-    from PyQt6.QtGui import QFont, QColor
-except ImportError:
-    # Se PyQt6 non è installato, crea mock
-    QDate = MagicMock()
-    Qt = MagicMock()
-    QFont = MagicMock()
-    QColor = MagicMock()
-
-    # Simula QDate
-    def create_qdate(year, month, day):
-        mock = MagicMock()
-        mock.year.return_value = year
-        mock.month.return_value = month
-        mock.day.return_value = day
-        mock.toString.return_value = f"{year:04d}-{month:02d}-{day:02d}"
-        mock.isValid.return_value = True
-        mock.dayOfWeek.return_value = (date(year, month, day).weekday() + 1) % 7  # 0=Lun, 6=Dom
-        return mock
-
-    QDate.fromString = MagicMock(side_effect=lambda s, fmt: create_qdate(2023, 1, 1))
-    QDate.currentDate = MagicMock(return_value=create_qdate(date.today().year, date.today().month, date.today().day))
-
-    # Simula Qt.AlignmentFlag
-    Qt.AlignmentFlag = MagicMock()
-    Qt.AlignmentFlag.AlignCenter = 0
-    Qt.AlignmentFlag.AlignLeft = 0
-    Qt.AlignmentFlag.AlignRight = 0
+import config  # noqa: E402
 
 
-# Fixture per dati di test
-import pytest
+@pytest.fixture(autouse=True)
+def dati_isolati(tmp_path, monkeypatch):
+    """Nessun test deve leggere o scrivere il database reale dell'utente."""
+    monkeypatch.setattr(config, "FILE_DATI", str(tmp_path / "dati_ferie_par.json"))
+    monkeypatch.setattr(config, "FILE_BACKUP", str(tmp_path / "dati_ferie_par.bak"))
 
 
 @pytest.fixture
@@ -77,19 +50,8 @@ def sample_ore_zucchetti():
 @pytest.fixture
 def sample_assenze():
     """Restituisce un esempio di storico assenze."""
-    from unittest.mock import MagicMock
-
-    def create_mock_qdate(year, month, day):
-        mock = MagicMock()
-        mock.year.return_value = year
-        mock.month.return_value = month
-        mock.day.return_value = day
-        mock.toString.return_value = f"{year:04d}-{month:02d}-{day:02d}"
-        mock.isValid.return_value = True
-        return mock
-
     return [
-        {"data": create_mock_qdate(2023, 1, 10), "tipo": "FERIE", "ore": 8.0},
-        {"data": create_mock_qdate(2023, 1, 15), "tipo": "PAR", "ore": 4.0},
-        {"data": create_mock_qdate(2023, 2, 20), "tipo": "FERIE", "ore": 8.0},
+        {"data": QDate(2023, 1, 10), "tipo": "FERIE", "ore": 8.0},
+        {"data": QDate(2023, 1, 15), "tipo": "PAR", "ore": 4.0},
+        {"data": QDate(2023, 2, 20), "tipo": "FERIE", "ore": 8.0},
     ]

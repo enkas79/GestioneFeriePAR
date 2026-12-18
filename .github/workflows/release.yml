@@ -41,8 +41,8 @@ jobs:
     - name: Installa le librerie necessarie
       run: |
         python -m pip install --upgrade pip
-        # AGGIUNTO Pillow qui; cryptography serve all'app (requirements.txt) e va impacchettata
-        pip install PyQt6 pypdf Pillow cryptography pyinstaller
+        # Dipendenze dell'app dal lockfile (build riproducibile); Pillow e pyinstaller servono solo alla build
+        pip install -r requirements.txt Pillow pyinstaller
 
     - name: Creazione Cartella Eseguibile (PyInstaller)
       shell: bash
@@ -144,8 +144,8 @@ jobs:
     - name: Installa le librerie necessarie
       run: |
         python -m pip install --upgrade pip
-        # AGGIUNTO Pillow qui; cryptography serve all'app (requirements.txt) e va impacchettata
-        pip install PyQt6 pypdf Pillow cryptography pyinstaller
+        # Dipendenze dell'app dal lockfile (build riproducibile); Pillow e pyinstaller servono solo alla build
+        pip install -r requirements.txt Pillow pyinstaller
 
     - name: Creazione Eseguibile Linux (PyInstaller)
       shell: bash

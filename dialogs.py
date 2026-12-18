@@ -15,7 +15,9 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+import config
 import theme
+from models import CalendarManager
 
 
 class CalendarioCollettivoDialog(QDialog):
@@ -78,6 +80,26 @@ class CalendarioCollettivoDialog(QDialog):
 
     def _on_salva(self) -> None:
         testo = self.txt_edit.toPlainText()
+
+        # Anteprima: il parser lavora su testo libero, quindi l'utente conferma le date prima del salvataggio.
+        anteprima = CalendarManager()
+        anteprima.aggiorna_da_testo(testo)
+        trovate = anteprima.assenze_collettive_programmate()
+
+        box = QMessageBox(self)
+        box.setWindowTitle("Conferma date riconosciute")
+        if trovate:
+            box.setText(f"Riconosciute {len(trovate)} date lavorative. Controlla l'elenco e conferma.")
+            box.setDetailedText("\n".join(
+                f"{r['data'].toString(config.DATE_FORMAT_DISPLAY)}  {r['tipo']}" for r in trovate
+            ))
+        else:
+            box.setText("Nessuna data riconosciuta: il calendario collettivo verra' svuotato.")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+
         date_trovate = self._on_analizza(testo)
         QMessageBox.information(
             self, "Analisi Completata",

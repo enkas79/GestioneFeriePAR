@@ -18,6 +18,14 @@ from ui import CalcolatoreFeriePAR
 def main() -> None:
     """Entry point dell'applicazione (usato anche dallo script gui_scripts di setup.py)."""
     app = QApplication(sys.argv)
+    try:
+        config.init()
+    except OSError as e:
+        QMessageBox.critical(
+            None, "Cartella dati non disponibile",
+            f"Impossibile preparare la cartella dati:\n{config.BASE_DIR}\n\n{e}"
+        )
+        sys.exit(1)
     theme.configura_applicazione(app)
 
     def _log_unhandled_exception(exc_type, exc_value, exc_tb) -> None:

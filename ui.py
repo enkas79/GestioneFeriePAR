@@ -26,8 +26,8 @@ import report
 import theme
 import utils
 from dialogs import CalendarioCollettivoDialog
-from models import (DataManager, BustaPageParser, CalcolatoreLogica,
-                    HAS_PYPDF, UpdateManager, HAS_CRYPTOGRAPHY)
+from models import (DataManager, BustaPageParser, CalcolatoreLogica, EncryptionManager,
+                    EsitoAggiornamento, HAS_PYPDF, UpdateManager, HAS_CRYPTOGRAPHY)
 
 # Configura logging per la UI
 ui_logger = logging.getLogger("ui")
@@ -74,9 +74,9 @@ class _SaldiBlockDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class _UpdateWorker(QObject):
-    """Esegue il controllo aggiornamenti in un thread separato dal main thread GUI."""
-    finito = pyqtSignal(bool, str, str)
+class _ThreadedWorker(QObject):
+    """Base per i lavori lunghi (rete, I/O): l'oggetto vive in un QThread dedicato, fuori dal main thread."""
+    finito = pyqtSignal()
 
     def __init__(self, thread_parent: Optional[QObject] = None) -> None:
         super().__init__()
@@ -85,17 +85,54 @@ class _UpdateWorker(QObject):
         self._worker_thread.started.connect(self._esegui)
         self.finito.connect(self._worker_thread.quit)
 
+    def _esegui(self) -> None:
+        raise NotImplementedError
+
     def avvia(self) -> None:
         self._worker_thread.start()
-
-    def _esegui(self) -> None:
-        has_update, latest_ver, url = UpdateManager.check_for_updates()
-        self.finito.emit(has_update, latest_ver, url)
 
     def ferma(self) -> None:
         if self._worker_thread.isRunning():
             self._worker_thread.quit()
             self._worker_thread.wait(2000)
+
+
+class _UpdateWorker(_ThreadedWorker):
+    """Esegue il controllo aggiornamenti in un thread separato dal main thread GUI."""
+    esito = pyqtSignal(object)  # EsitoAggiornamento
+
+    def _esegui(self) -> None:
+        self.esito.emit(UpdateManager.check_for_updates())
+        self.finito.emit()
+
+
+class _ImportWorker(_ThreadedWorker):
+    """Legge e analizza i PDF/TXT delle buste paga fuori dal main thread."""
+    progresso = pyqtSignal(int, str)      # indice, nome file
+    file_letto = pyqtSignal(str, object)  # percorso, dati estratti dal parser
+    errore = pyqtSignal(str, str)         # percorso, messaggio
+
+    def __init__(self, parser: BustaPageParser, percorsi: List[str],
+                 thread_parent: Optional[QObject] = None) -> None:
+        super().__init__(thread_parent)
+        self._parser = parser
+        self._percorsi = list(percorsi)
+        self._annullato = False
+
+    def annulla(self) -> None:
+        self._annullato = True
+
+    def _esegui(self) -> None:
+        for i, percorso in enumerate(self._percorsi):
+            if self._annullato:
+                break
+            self.progresso.emit(i, os.path.basename(percorso))
+            try:
+                self.file_letto.emit(percorso, self._parser.parse(self._parser.leggi_testo(percorso)))
+            except Exception as e:
+                ui_logger.error(f"Errore elaborazione file {percorso}: {e}")
+                self.errore.emit(percorso, str(e))
+        self.finito.emit()
 
 
 class CalcolatoreFeriePAR(QMainWindow):
@@ -119,6 +156,9 @@ class CalcolatoreFeriePAR(QMainWindow):
         self._ultimo_calc_ferie: Dict[str, float] = {}
         self._ultimo_calc_par: Dict[str, float] = {}
         self._update_worker: Optional[_UpdateWorker] = None
+        self._import_worker: Optional[_ImportWorker] = None
+        self._import_progress: Optional[QProgressDialog] = None
+        self._import_esito: Dict[str, Any] = {}
         self._timer_update: Optional[QTimer] = None
 
         self._applica_stile()
@@ -137,13 +177,7 @@ class CalcolatoreFeriePAR(QMainWindow):
         self._gestisci_dipendenze_mancanti()
         self._check_updates_on_startup()
 
-        # Carica i dati e verifica se è necessario chiedere una password
-        if not self.dm.carica():
-            ui_logger.info("Nessun file di dati esistente. Verrà creato un nuovo database.")
-        else:
-            if HAS_CRYPTOGRAPHY and self._is_file_encrypted(config.FILE_DATI):
-                self._richiesti_password_all_avvio()
-
+        self._carica_dati_iniziali()
         self._popola_ui_da_dm()
         self.calcola()
 
@@ -153,15 +187,10 @@ class CalcolatoreFeriePAR(QMainWindow):
             self._timer_update.stop()
         if self._update_worker is not None:
             self._update_worker.ferma()
+        if self._import_worker is not None:
+            self._import_worker.annulla()
+            self._import_worker.ferma()
         super().closeEvent(event)
-
-    def _is_file_encrypted(self, file_path: str) -> bool:
-        """Verifica se un file è cifrato."""
-        try:
-            from models import EncryptionManager
-            return EncryptionManager.is_encrypted(file_path)
-        except Exception:
-            return False
 
     def _gestisci_dipendenze_mancanti(self) -> None:
         """Disabilita i pulsanti che dipendono da librerie non installate."""
@@ -182,7 +211,7 @@ class CalcolatoreFeriePAR(QMainWindow):
                 if self._update_worker is not None:
                     self._update_worker.ferma()
                 self._update_worker = _UpdateWorker(self)
-                self._update_worker.finito.connect(
+                self._update_worker.esito.connect(
                     self._on_update_check_finito, Qt.ConnectionType.QueuedConnection
                 )
                 self._update_worker.avvia()
@@ -196,18 +225,22 @@ class CalcolatoreFeriePAR(QMainWindow):
         self._timer_update.timeout.connect(avvia_worker)
         self._timer_update.start()
 
-    def _on_update_check_finito(self, has_update: bool, latest_ver: str, url: str) -> None:
-        """Callback del worker di aggiornamento: executed nel main thread via segnale."""
-        if has_update:
-            ui_logger.info(f"Aggiornamento disponibile: {latest_ver}")
-            self._show_update_notification(latest_ver, url)
+    def _on_update_check_finito(self, esito: EsitoAggiornamento) -> None:
+        """Controllo all'avvio (main thread): notifica solo se c'e' un aggiornamento, errori solo nel log."""
+        if esito.errore:
+            ui_logger.warning(f"Controllo aggiornamenti non riuscito: {esito.errore}")
+        elif esito.disponibile:
+            ui_logger.info(f"Aggiornamento disponibile: {esito.versione}")
+            self._show_update_notification(esito)
 
-    def _show_update_notification(self, latest_version: str, url: str) -> None:
-        """Mostra una notifica che un aggiornamento è disponibile."""
+    def _show_update_notification(self, esito: EsitoAggiornamento) -> None:
+        """Mostra la nuova versione con il changelog della release e propone il download."""
         msg_box = QMessageBox(self)
         msg_box.setWindowTitle("Aggiornamento Disponibile")
-        msg_box.setText(f"È disponibile una nuova versione: <b>{latest_version}</b>")
+        msg_box.setText(f"È disponibile una nuova versione: <b>{esito.versione}</b>")
         msg_box.setInformativeText(f"Versione attuale: {config.APP_VERSION}")
+        if esito.changelog:
+            msg_box.setDetailedText(esito.changelog)
         msg_box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         msg_box.setDefaultButton(QMessageBox.StandardButton.Yes)
         btn_yes = msg_box.button(QMessageBox.StandardButton.Yes)
@@ -220,37 +253,77 @@ class CalcolatoreFeriePAR(QMainWindow):
         result = msg_box.exec()
 
         if result == QMessageBox.StandardButton.Yes:
-            QDesktopServices.openUrl(QUrl(url))
+            QDesktopServices.openUrl(QUrl(esito.url))
 
-    def _richiesti_password_all_avvio(self) -> None:
-        """Chiede la password all'utente se il file è cifrato."""
-        password, ok = QInputDialog.getText(
-            self, "Password Richiesta",
-            "Il file di dati è cifrato. Inserisci la password per decifrarlo:",
+    def _carica_dati_iniziali(self) -> None:
+        """Carica il database all'avvio. Se esiste ma non e' leggibile, blocca il salvataggio:
+        scrivere i dati vuoti in memoria sopra il file lo distruggerebbe."""
+        if not os.path.exists(config.FILE_DATI):
+            ui_logger.info("Nessun file di dati esistente. Verrà creato un nuovo database.")
+            return
+        if HAS_CRYPTOGRAPHY and EncryptionManager.is_encrypted(config.FILE_DATI):
+            self._richiedi_password_all_avvio()
+        elif not self.dm.carica():
+            self._blocca_salvataggio(
+                "Il file dei dati esiste ma non è leggibile (dettagli nel log).\n\n"
+                "Per non sovrascriverlo il salvataggio è disattivato. Puoi caricare un database "
+                "dal menu File oppure azzerare i dati."
+            )
+
+    def _blocca_salvataggio(self, motivo: str) -> None:
+        self.dm.salvataggio_bloccato = motivo
+        QMessageBox.warning(self, "Salvataggio disattivato", motivo)
+
+    def _richiedi_password_all_avvio(self) -> None:
+        """Chiede la password finché è corretta o l'utente annulla (in tal caso il salvataggio resta bloccato)."""
+        while True:
+            password, ok = QInputDialog.getText(
+                self, "Password Richiesta",
+                "Il file di dati è cifrato. Inserisci la password per decifrarlo:",
+                QLineEdit.EchoMode.Password
+            )
+            if not ok:
+                break
+            dm = DataManager(password)
+            if dm.carica():
+                self.dm = dm
+                ui_logger.info("Dati decifrati e caricati correttamente.")
+                return
+            QMessageBox.critical(self, "Errore", "Password errata o file corrotto. Riprova.")
+        self._blocca_salvataggio(
+            "Il file dei dati è cifrato e non è stato aperto.\n\n"
+            "Il salvataggio è disattivato per non sovrascriverlo: riavvia e inserisci la password, "
+            "oppure carica un altro database dal menu File."
+        )
+
+    def imposta_password(self) -> None:
+        """Attiva, cambia o (con password vuota) toglie la cifratura del database."""
+        if not HAS_CRYPTOGRAPHY:
+            QMessageBox.warning(self, "Password", "Libreria 'cryptography' mancante: cifratura non disponibile.")
+            return
+        nuova, ok = QInputDialog.getText(
+            self, "Password database",
+            "Nuova password (vuota = nessuna cifratura).\n"
+            "Se la dimentichi i dati non sono recuperabili.",
             QLineEdit.EchoMode.Password
         )
-        if ok and password:
-            # Re-inizializza DataManager con la password
-            self.dm = DataManager(password)
-            try:
-                if self.dm.carica():
-                    ui_logger.info("Dati decifrati e caricati correttamente.")
-                    self._popola_ui_da_dm()
-                    self.calcola()
-                else:
-                    QMessageBox.critical(
-                        self, "Errore",
-                        "Password errata o file corrotto. I dati non possono essere caricati."
-                    )
-                    # Re-inizializza senza password per permettere il salvataggio in chiaro
-                    self.dm = DataManager()
-            except Exception as e:
-                ui_logger.error(f"Errore decifratura dati: {e}")
-                QMessageBox.critical(
-                    self, "Errore",
-                    f"Impossibile decifrare i dati: {e}"
-                )
-                self.dm = DataManager()
+        if not ok:
+            return
+        if nuova:
+            conferma, ok = QInputDialog.getText(
+                self, "Password database", "Ripeti la password:", QLineEdit.EchoMode.Password
+            )
+            if not ok:
+                return
+            if conferma != nuova:
+                QMessageBox.warning(self, "Password", "Le password non coincidono. Nessuna modifica.")
+                return
+        self.dm.imposta_password(nuova)
+        if self.salva_dati_su_file(interattivo=True):
+            QMessageBox.information(
+                self, "Password database",
+                "Cifratura attivata." if nuova else "Cifratura disattivata."
+            )
 
     def _applica_stile(self) -> None:
         """Applica il foglio di stile centralizzato definito in theme.py."""
@@ -274,7 +347,11 @@ class CalcolatoreFeriePAR(QMainWindow):
 
         file_menu.addAction(a_salva_db)
         file_menu.addAction(a_carica_db)
+        a_password = QAction("Imposta password database...", self)
+        a_password.triggered.connect(self.imposta_password)
+
         file_menu.addAction(a_nuovo_db)
+        file_menu.addAction(a_password)
         file_menu.addSeparator()
 
         a_pdf = QAction("Esporta PDF completo  (Ctrl+P)", self)
@@ -311,24 +388,17 @@ class CalcolatoreFeriePAR(QMainWindow):
         if self._update_worker is not None:
             self._update_worker.ferma()
         self._update_worker = _UpdateWorker(self)
-        self._update_worker.finito.connect(
+        self._update_worker.esito.connect(
             self._on_update_manual_finito, Qt.ConnectionType.QueuedConnection
         )
         self._update_worker.avvia()
 
-    def _on_update_manual_finito(self, has_update: bool, latest_ver: str, url: str) -> None:
+    def _on_update_manual_finito(self, esito: EsitoAggiornamento) -> None:
         """Risultato del controllo aggiornamenti manuale, eseguito nel main thread."""
-        if has_update:
-            risposta = QMessageBox.question(
-                self, "Aggiornamento Disponibile",
-                f"È disponibile una nuova versione: <b>{latest_ver}</b><br>"
-                f"Versione attuale: {config.APP_VERSION}<br><br>"
-                "Vuoi aprire la pagina di download?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            )
-            if risposta == QMessageBox.StandardButton.Yes:
-                # Apre l'URL predefinito nel browser del sistema
-                QDesktopServices.openUrl(QUrl(url))
+        if esito.errore:
+            QMessageBox.warning(self, "Aggiornamenti", f"Controllo non riuscito.\n\n{esito.errore}")
+        elif esito.disponibile:
+            self._show_update_notification(esito)
         else:
             QMessageBox.information(
                 self, "Aggiornamenti",
@@ -367,7 +437,7 @@ class CalcolatoreFeriePAR(QMainWindow):
 
     def salva_database_come(self) -> None:
         """Esporta tutto il database corrente in un file JSON scelto dall'utente."""
-        self.salva_dati_su_file()
+        self.salva_dati_su_file(interattivo=True)
         nome_default = self._nome_database_default()
         path, _ = QFileDialog.getSaveFileName(
             self, "Salva database", nome_default, "Database JSON (*.json);;Tutti i file (*)"
@@ -484,7 +554,7 @@ class CalcolatoreFeriePAR(QMainWindow):
         self.date_assunzione.setDisplayFormat(config.DATE_FORMAT_DISPLAY)
         self.date_assunzione.setCalendarPopup(True)
         self.date_assunzione.setFixedWidth(120)
-        self.date_assunzione.dateChanged.connect(self.cancella_cache_e_ricalcola)
+        self.date_assunzione.dateChanged.connect(self._on_data_assunzione_cambiata)
 
         self.check_patrono = QCheckBox("S. Patrono (+8h)")
         self.check_patrono.stateChanged.connect(self.cancella_cache_e_ricalcola)
@@ -508,6 +578,11 @@ class CalcolatoreFeriePAR(QMainWindow):
         vbox.addLayout(hbox_campi)
 
         self.main_layout.addWidget(card)
+
+    def _on_data_assunzione_cambiata(self) -> None:
+        """La data scelta dall'utente sostituisce quella di default: da ora si puo' salvare."""
+        self.dm.data_assunzione_impostata = True
+        self.cancella_cache_e_ricalcola()
 
     def apri_dialog_calendario(self) -> None:
         def analizza(testo: str) -> int:
@@ -892,6 +967,10 @@ class CalcolatoreFeriePAR(QMainWindow):
         self._aggiorna_combo_anni()
         self.aggiorna_tabella_storico()
 
+        if not self.dm.data_assunzione_impostata and hasattr(self, "lbl_stato_salvataggio"):
+            self.lbl_stato_salvataggio.setText("Imposta la data di assunzione")
+            theme.imposta_proprieta_dinamica(self.lbl_stato_salvataggio, "state", "dirty")
+
     def _aggiorna_combo_anni(self) -> None:
         anni = sorted(
             {item["data"].year() for item in self.dm.storico_assenze}
@@ -1250,80 +1329,73 @@ class CalcolatoreFeriePAR(QMainWindow):
             QMessageBox.critical(self, "Errore", "Libreria 'pypdf' mancante.\nInstalla con: pip install pypdf")
             return
 
+        if self._import_worker is not None:
+            return
+
         file_paths, _ = QFileDialog.getOpenFileNames(self, "Seleziona PDF", "", "PDF Files (*.pdf);;Text Files (*.txt)")
         if not file_paths:
             return
 
-        # Mostra dialogo di progresso
-        progress = QProgressDialog(
-            "Elaborazione file...",
-            "Annulla",
-            0,
-            len(file_paths),
-            self
-        )
+        progress = QProgressDialog("Elaborazione file...", "Annulla", 0, len(file_paths), self)
         progress.setWindowTitle("Importazione Buste Paga")
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.show()
 
-        ass_agg_totali = 0
-        file_processati = 0
-        errori = []
+        worker = _ImportWorker(self.parser, file_paths, self)
+        progress.canceled.connect(worker.annulla)
+        worker.progresso.connect(
+            lambda i, nome: (progress.setValue(i),
+                             progress.setLabelText(f"Elaborazione file {i + 1}/{len(file_paths)}: {nome}"))
+        )
+        worker.file_letto.connect(self._on_busta_letta)
+        worker.errore.connect(self._on_busta_errore)
+        worker.finito.connect(self._on_import_finito, Qt.ConnectionType.QueuedConnection)
 
-        for i, file_path in enumerate(file_paths):
-            progress.setValue(i)
-            progress.setLabelText(f"Elaborazione file {i+1}/{len(file_paths)}: {os.path.basename(file_path)}")
+        self._import_progress = progress
+        self._import_esito = {"file": 0, "assenze": 0, "errori": [], "avvisi": []}
+        self._import_worker = worker
+        worker.avvia()
 
-            if progress.wasCanceled():
-                ui_logger.info("Importazione annullata dall'utente.")
-                break
+    def _on_busta_letta(self, percorso: str, dati: Dict[str, Any]) -> None:
+        """Unisce nel database i dati di una busta letta dal worker (main thread)."""
+        nome = os.path.basename(percorso)
+        aggiunte, avvisi = self.dm.importa_dati_busta(dati)
+        if dati.get("mese") and dati.get("anno"):
+            self.mese_busta = dati["mese_str"]
+            self.anno_busta = dati["anno"]
+        self._import_esito["file"] += 1
+        self._import_esito["assenze"] += aggiunte
+        self._import_esito["avvisi"] += [f"{nome}: {a}" for a in avvisi]
+        ui_logger.info(f"Busta {nome}: {aggiunte} nuove assenze, avvisi: {avvisi}")
 
-            try:
-                ui_logger.info(f"Elaborazione file: {file_path}")
-                testo = self.parser.leggi_testo(file_path)
-                dati = self.parser.parse(testo)
+    def _on_busta_errore(self, percorso: str, messaggio: str) -> None:
+        self._import_esito["errori"].append(os.path.basename(percorso))
 
-                if dati.get("ferie"):
-                    self.dm.res_ap_ferie = dati["ferie"]["res_ap"]
-                    ui_logger.info(f"Residuo AP Ferie aggiornato: {self.dm.res_ap_ferie}")
-                if dati.get("par"):
-                    self.dm.res_ap_par = dati["par"]["res_ap"]
-                    ui_logger.info(f"Residuo AP PAR aggiornato: {self.dm.res_ap_par}")
+    def _on_import_finito(self) -> None:
+        """Fine dell'importazione: aggiorna la UI e riassume l'esito, avvisi compresi."""
+        if self._import_progress is not None:
+            self._import_progress.close()
+            self._import_progress = None
+        if self._import_worker is not None:
+            self._import_worker.ferma()
+            self._import_worker = None
 
-                if dati.get("mese") and dati.get("anno"):
-                    self.mese_busta = dati["mese_str"]
-                    self.anno_busta = dati["anno"]
-                    for g in dati["giornate"]:
-                        dup = any(a["data"] == g["data"] and a["tipo"] == g["tipo"] for a in self.dm.storico_assenze)
-                        if not dup:
-                            self.dm.storico_assenze.append(g)
-                            ass_agg_totali += 1
-                            ui_logger.info(
-                                f"Aggiunta assenza da busta: "
-                                f"{g['data'].toString(config.DATE_FORMAT_DISPLAY)}, {g['tipo']}, {g['ore']}h"
-                            )
-
-                file_processati += 1
-            except Exception as e:
-                ui_logger.error(f"Errore elaborazione file {file_path}: {e}")
-                errori.append(os.path.basename(file_path))
-
-        progress.close()
-
-        if file_processati > 0:
-            self.dm.storico_assenze.sort(key=lambda x: x["data"])
+        esito = self._import_esito
+        if esito["file"] > 0:
             self._aggiorna_combo_anni()
             self.aggiorna_tabella_storico()
             self.salva_dati_su_file()
             self.calcola()
 
-            msg = f"Elaborati {file_processati} file. {ass_agg_totali} nuove assenze."
-            if errori:
-                msg += f"\n\nErrore su: {', '.join(errori)}"
+            msg = f"Elaborati {esito['file']} file. {esito['assenze']} nuove assenze."
+            if esito["avvisi"]:
+                msg += "\n\nAttenzione:\n" + "\n".join(esito["avvisi"])
+            if esito["errori"]:
+                msg += f"\n\nErrore su: {', '.join(esito['errori'])}"
             QMessageBox.information(self, "Importazione", msg)
-        elif errori:
+        elif esito["errori"]:
             QMessageBox.critical(
-                self, "Errore", f"Nessun file elaborato correttamente.\nErrori su: {', '.join(errori)}"
+                self, "Errore", f"Nessun file elaborato correttamente.\nErrori su: {', '.join(esito['errori'])}"
             )
 
     def modifica_manuale_residui(self) -> None:
@@ -1354,7 +1426,7 @@ class CalcolatoreFeriePAR(QMainWindow):
         self.spin_ore.setEnabled(not checked)
 
     def azione_salva_manuale(self) -> None:
-        if self.salva_dati_su_file():
+        if self.salva_dati_su_file(interattivo=True):
             QMessageBox.information(self, "Salvataggio", "Dati salvati correttamente.")
 
     def cancella_cache_e_ricalcola(self) -> None:
@@ -1369,14 +1441,36 @@ class CalcolatoreFeriePAR(QMainWindow):
             theme.imposta_proprieta_dinamica(self.lbl_stato_salvataggio, "state", "dirty")
         self._timer_salvataggio.start()
 
-    def salva_dati_su_file(self) -> bool:
-        """Salva i dati su file con validazione e logging."""
-        nominativo = self.txt_nominativo.text().strip()
+    def _segnala_non_salvato(self, titolo: str, testo: str, interattivo: bool) -> None:
+        """Salvataggio non eseguito per un motivo dell'utente: dialogo solo se richiesto, altrimenti solo etichetta."""
+        ui_logger.warning(f"Salvataggio non eseguito: {testo}")
+        if hasattr(self, "lbl_stato_salvataggio"):
+            self.lbl_stato_salvataggio.setText("Non salvato")
+            theme.imposta_proprieta_dinamica(self.lbl_stato_salvataggio, "state", "dirty")
+        if interattivo:
+            QMessageBox.warning(self, titolo, testo)
 
-        # Validazione nominativo
+    def salva_dati_su_file(self, interattivo: bool = False) -> bool:
+        """Salva i dati su file con validazione e logging.
+
+        Con interattivo=False (default: autosalvataggio e salvataggi impliciti) i problemi di
+        validazione non aprono dialoghi, ma segnano lo stato "Non salvato".
+        """
+        if self.dm.salvataggio_bloccato:
+            self._segnala_non_salvato("Salvataggio disattivato", self.dm.salvataggio_bloccato, interattivo)
+            return False
+
+        nominativo = self.txt_nominativo.text().strip()
         if not nominativo:
-            QMessageBox.warning(self, "Errore", "Inserisci il nominativo del dipendente.")
-            ui_logger.warning("Tentativo di salvataggio senza nominativo.")
+            self._segnala_non_salvato("Errore", "Inserisci il nominativo del dipendente.", interattivo)
+            return False
+
+        if not self.dm.data_assunzione_impostata:
+            self._segnala_non_salvato(
+                "Data di assunzione",
+                "Imposta la data di assunzione: quella mostrata è solo un valore provvisorio.",
+                interattivo,
+            )
             return False
 
         success, err = self.dm.salva(

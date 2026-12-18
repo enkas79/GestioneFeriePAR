@@ -4,7 +4,7 @@ Test per le classi in models.py.
 
 import pytest
 from datetime import date
-from unittest.mock import MagicMock
+from PyQt6.QtCore import QDate
 
 import config
 from models import (
@@ -13,26 +13,8 @@ from models import (
     DataManager,
     EncryptionManager,
     BustaPageParser,
-    HAS_PYPDF,
     HAS_CRYPTOGRAPHY,
 )
-
-
-# Mock per QDate (per evitare dipendenza da PyQt6 nei test)
-def create_mock_qdate(year, month, day, day_of_week=None):
-    """Crea un mock di QDate con i metodi necessari."""
-    mock = MagicMock()
-    mock.year.return_value = year
-    mock.month.return_value = month
-    mock.day.return_value = day
-    mock.toString.return_value = f"{year:04d}-{month:02d}-{day:02d}"
-    mock.isValid.return_value = True
-    mock.dayOfWeek.return_value = day_of_week if day_of_week is not None else (date(year, month, day).weekday() + 1) % 7
-    mock.addDays = MagicMock(side_effect=lambda n: create_mock_qdate(year, month, day + n))
-    mock.__lt__ = MagicMock(side_effect=lambda other: (year, month, day) < (other.year(), other.month(), other.day()))
-    mock.__le__ = MagicMock(side_effect=lambda other: (year, month, day) <= (other.year(), other.month(), other.day()))
-    mock.__eq__ = MagicMock(side_effect=lambda other: (year, month, day) == (other.year(), other.month(), other.day()))
-    return mock
 
 
 class TestCalcolatoreLogica:
@@ -151,18 +133,17 @@ class TestCalcolatoreLogica:
         assert risultato["presunto_fine_anno"] == 144.0
 
 
-@pytest.mark.skip(reason="Richiede PyQt6.QtCore.QDate reale per parsing complesso")
 class TestCalendarManager:
-    """Test per CalendarManager (skipato senza PyQt6 reale)."""
+    """Test per CalendarManager."""
 
     def test_aggiorna_da_testo_data_singola(self):
         """Test parsing di una singola data."""
         cm = CalendarManager()
-        testo = "Chiusura il 25 aprile 2023 per festività"
+        testo = "Chiusura il 24 aprile 2023 per ponte"
         date_trovate = cm.aggiorna_da_testo(testo)
         assert date_trovate >= 1
         # Verifica che la data sia stata aggiunta (usando stringa ISO)
-        assert "2023-04-25" in cm.date_collettive
+        assert "2023-04-24" in cm.date_collettive
 
     def test_aggiorna_da_testo_range_date(self):
         """Test parsing di un range di date."""
@@ -191,15 +172,9 @@ class TestCalendarManager:
     def test_is_collettivo(self):
         """Test verifica se una data è collettiva."""
         cm = CalendarManager()
-        cm.aggiorna_da_testo("Chiusura il 25 aprile 2023")
-        # Crea un mock QDate per il 25 aprile 2023
-        qdate_25 = create_mock_qdate(2023, 4, 25)
-        qdate_25.toString = MagicMock(return_value="2023-04-25")
-        assert cm.is_collettivo(qdate_25) is True
-
-        qdate_26 = create_mock_qdate(2023, 4, 26)
-        qdate_26.toString = MagicMock(return_value="2023-04-26")
-        assert cm.is_collettivo(qdate_26) is False
+        cm.aggiorna_da_testo("Chiusura il 24 aprile 2023")
+        assert cm.is_collettivo(QDate(2023, 4, 24)) is True
+        assert cm.is_collettivo(QDate(2023, 4, 26)) is False
 
 
 @pytest.mark.skipif(not HAS_CRYPTOGRAPHY, reason="cryptography non installato")
@@ -281,7 +256,7 @@ class TestDataManager:
         dm = DataManager()
         dm.nominativo = "Mario Rossi"
         dm.res_ap_ferie = 40.0
-        dm.storico_assenze.append({"data": create_mock_qdate(2023, 1, 1), "tipo": "FERIE", "ore": 8.0})
+        dm.storico_assenze.append({"data": QDate(2023, 1, 1), "tipo": "FERIE", "ore": 8.0})
 
         dm.reset()
 
@@ -340,7 +315,6 @@ class TestDataManager:
         assert "saldo" in risultati["par"]
 
 
-@pytest.mark.skipif(not HAS_PYPDF, reason="pypdf non installato")
 class TestBustaPageParser:
     """Test per BustaPageParser."""
 
@@ -372,6 +346,13 @@ class TestBustaPageParser:
         assert risultato["par"] is not None
         assert risultato["par"]["res_ap"] == 20.0
 
+    def test_parse_res_ap_ferie_e_par_vicini(self):
+        """Con Ferie e PAR a breve distanza ognuno prende il proprio Res.AP, non quello dell'altro."""
+        parser = BustaPageParser()
+        risultato = parser.parse("FERIE Res.AP 40,00\nP.A.R. Res.AP 20,00")
+        assert risultato["ferie"]["res_ap"] == 40.0
+        assert risultato["par"]["res_ap"] == 20.0
+
     def test_parse_mese_anno(self):
         """Test parsing mese e anno."""
         parser = BustaPageParser()
@@ -386,23 +367,26 @@ class TestBustaPageParser:
         """Test parsing giornate."""
         parser = BustaPageParser()
         # Simula un testo di busta paga con mese/anno
-        testo = "MAGGIO 2023\n10  F 132   8,00\n15  P 134   4,00"
+        # Testo sintetico nel formato atteso da pat_g (non e' un cedolino reale)
+        testo = "MAGGIO 2023\n10F 132 8,00\n15P 134 4,00"
         risultato = parser.parse(testo)
 
-        # Verifica che siano state parse almeno le informazioni di base
         assert risultato["mese"] == 5
         assert risultato["anno"] == 2023
-        # Note: Il parsing delle giornate dipende da QDate, che è mockato
+        assert [(g["data"], g["tipo"], g["ore"]) for g in risultato["giornate"]] == [
+            (QDate(2023, 5, 10), config.TIPO_FERIE, 8.0),
+            (QDate(2023, 5, 15), config.TIPO_PAR, 4.0),
+        ]
 
 
 class TestUpdateManagerParseVersion:
     """Test per il confronto versioni normalizzato di UpdateManager."""
 
-    def _run_check(self, tag_name):
+    def _run_check(self, tag_name, body=""):
         import json as _json
         from unittest.mock import patch, MagicMock
         from models import UpdateManager
-        payload = _json.dumps({"tag_name": tag_name, "html_url": "http://x"}).encode()
+        payload = _json.dumps({"tag_name": tag_name, "html_url": "http://x", "body": body}).encode()
         resp = MagicMock()
         resp.status = 200
         resp.read.return_value = payload
@@ -413,23 +397,36 @@ class TestUpdateManagerParseVersion:
 
     def test_versione_uguale_non_aggiorna(self):
         # Versione remota uguale a quella corrente (letta da version.txt)
-        has_update, ver, _ = self._run_check(f"v{config.APP_VERSION}")
-        assert has_update is False
+        assert self._run_check(f"v{config.APP_VERSION}").disponibile is False
 
     def test_versione_maggiore_aggiorna(self):
         # Patch superiore a quella corrente
         parti = [int(x) for x in config.APP_VERSION.split(".")]
         tag = f"v{parti[0]}.{parti[1]}.{parti[2] + 1}"
-        has_update, ver, _ = self._run_check(tag)
-        assert has_update is True
-        assert ver == tag
+        esito = self._run_check(tag)
+        assert esito.disponibile is True
+        assert esito.versione == tag
 
     def test_versione_minore_piu_corta_non_falsa_positiva(self):
         # "vX.Y" con minor superiore deve essere > "X.Y.Z" (normalizzazione a 3 componenti)
         parti = [int(x) for x in config.APP_VERSION.split(".")]
         tag = f"v{parti[0]}.{parti[1] + 1}"
-        has_update, _, _ = self._run_check(tag)
-        assert has_update is True
+        assert self._run_check(tag).disponibile is True
+
+    def test_changelog_dal_body_della_release(self):
+        parti = [int(x) for x in config.APP_VERSION.split(".")]
+        tag = f"v{parti[0] + 1}.0.0"
+        esito = self._run_check(tag, body="  - corretto bug X  ")
+        assert esito.changelog == "- corretto bug X"
+
+    def test_errore_di_rete_riportato(self):
+        import urllib.error
+        from unittest.mock import patch
+        from models import UpdateManager
+        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+            esito = UpdateManager.check_for_updates()
+        assert esito.disponibile is False
+        assert "offline" in esito.errore
 
 
 class TestCalcolatoreLogicaDataRiferimento:
@@ -521,7 +518,7 @@ class TestDataManagerExport:
     def test_esporta_csv_formato_italiano(self, tmp_path):
         dm = DataManager()
         dm.nominativo = "Mario Rossi"
-        dm.storico_assenze.append({"data": create_mock_qdate(2023, 1, 10), "tipo": "FERIE", "ore": 3.5})
+        dm.storico_assenze.append({"data": QDate(2023, 1, 10), "tipo": "FERIE", "ore": 3.5})
         path = str(tmp_path / "out.csv")
         assert dm.esporta_csv(path) is True
         contenuto = open(path, encoding='utf-8').read()
@@ -544,23 +541,14 @@ class TestDataManagerExport:
 
     def test_assenze_effettive_e_programmate_pubblico(self):
         dm = DataManager()
-        dm.storico_assenze.append({"data": create_mock_qdate(2023, 1, 10), "tipo": "FERIE", "ore": 8.0})
+        dm.storico_assenze.append({"data": QDate(2023, 1, 10), "tipo": "FERIE", "ore": 8.0})
         righe = dm.assenze_effettive_e_programmate()
         assert len(righe) == 1
         assert righe[0]["origine"] in ("Storico", "Programmata")
 
 
 class TestCoerenzaVersione:
-    """La versione letta da config deve coincidere con version.txt e il fallback
-    deve restare allineato, cosi' l'eseguibile PyInstaller (che legge il fallback
-    se version.txt non e' impacchettato) non mostra versioni obsolete."""
-
-    def test_fallback_allineato_a_version_txt(self):
-        import os
-        percorso = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "version.txt")
-        with open(percorso, encoding="utf-8") as f:
-            versione_txt = f.read().strip()
-        assert config._FALLBACK_APP_VERSION == versione_txt
+    """La versione letta da config deve coincidere con version.txt (unica fonte di verita')."""
 
     def test_app_version_da_version_txt(self):
         import os
@@ -580,12 +568,12 @@ class TestFuturiToggle:
         dm.res_ap_par = 4.0
 
         # Assenze passate/odierne (<= 2025-07-01)
-        dm.storico_assenze.append({"data": create_mock_qdate(2025, 3, 10), "tipo": config.TIPO_FERIE, "ore": 8.0})
-        dm.storico_assenze.append({"data": create_mock_qdate(2025, 4, 15), "tipo": config.TIPO_PAR, "ore": 4.0})
+        dm.storico_assenze.append({"data": QDate(2025, 3, 10), "tipo": config.TIPO_FERIE, "ore": 8.0})
+        dm.storico_assenze.append({"data": QDate(2025, 4, 15), "tipo": config.TIPO_PAR, "ore": 4.0})
 
         # Assenza futura personale (> 2025-07-01)
-        dm.storico_assenze.append({"data": create_mock_qdate(2025, 8, 5), "tipo": config.TIPO_FERIE, "ore": 8.0})
-        dm.storico_assenze.append({"data": create_mock_qdate(2025, 9, 10), "tipo": config.TIPO_PAR, "ore": 4.0})
+        dm.storico_assenze.append({"data": QDate(2025, 8, 5), "tipo": config.TIPO_FERIE, "ore": 8.0})
+        dm.storico_assenze.append({"data": QDate(2025, 9, 10), "tipo": config.TIPO_PAR, "ore": 4.0})
 
         # Assenza futura da calendario collettivo (> 2025-07-01)
         dm.calendario.date_collettive.add("2025-08-14")
@@ -650,7 +638,7 @@ class TestFuturiToggle:
         dm = DataManager()
         dm.res_ap_ferie = 10.0
         dm.res_ap_par = 16.0
-        dm.storico_assenze.append({"data": create_mock_qdate(2027, 8, 20), "tipo": config.TIPO_PAR, "ore": 8.0})
+        dm.storico_assenze.append({"data": QDate(2027, 8, 20), "tipo": config.TIPO_PAR, "ore": 8.0})
         oggi = date(2027, 6, 1)
         assunzione = date(2005, 1, 1)
 
@@ -689,3 +677,145 @@ class TestFuturiToggle:
         )
         assert "FUTURI INCLUSI (calendario e non):" in html_on
         assert "Ferie 16 h | PAR 12 h" in html_on
+
+
+class TestParserCalendarioMail:
+    """Il parser del testo mail non deve inventare date da orari, durate o numeri ambigui."""
+
+    def test_orari_e_durate_non_diventano_giorni(self):
+        cm = CalendarManager()
+        cm.aggiorna_da_testo("Ferie collettive il 10 agosto 2026, ufficio chiuso dalle ore 9 alle 17:30, 2 giorni")
+        assert cm.date_collettive == {"2026-08-10"}
+
+    def test_numerico_senza_anno_solo_con_slash(self):
+        cm = CalendarManager()
+        cm.aggiorna_da_testo("Chiusura 3-4 e 9.30 e 12/10/2026")
+        assert cm.date_collettive == {"2026-10-12"}
+
+    def test_numerico_con_anno_accettato(self):
+        cm = CalendarManager()
+        cm.aggiorna_da_testo("PAR il 14-08-2026")
+        assert cm.tipi_collettivi == {"2026-08-14": config.TIPO_PAR}
+
+
+class TestImportaDatiBusta:
+    """Unione dei dati di una busta nello storico e regola sul Residuo AP piu' recente."""
+
+    @staticmethod
+    def _busta(anno, mese, ferie, par, giornate=()):
+        return {
+            "anno": anno, "mese": mese, "mese_str": "x",
+            "ferie": {"res_ap": ferie} if ferie is not None else None,
+            "par": {"res_ap": par} if par is not None else None,
+            "giornate": list(giornate),
+        }
+
+    def test_residuo_non_torna_indietro_con_busta_piu_vecchia(self):
+        dm = DataManager()
+        dm.importa_dati_busta(self._busta(2026, 12, 40.0, 20.0))
+        _, avvisi = dm.importa_dati_busta(self._busta(2026, 1, 99.0, 99.0))
+        assert (dm.res_ap_ferie, dm.res_ap_par) == (40.0, 20.0)
+        assert dm.res_ap_periodo == (2026, 12)
+        assert any("piu' recente" in a for a in avvisi)
+
+    def test_busta_piu_recente_aggiorna_il_residuo(self):
+        dm = DataManager()
+        dm.importa_dati_busta(self._busta(2026, 1, 99.0, 99.0))
+        dm.importa_dati_busta(self._busta(2026, 2, 80.0, 50.0))
+        assert (dm.res_ap_ferie, dm.res_ap_par) == (80.0, 50.0)
+
+    def test_duplicati_non_aggiunti_e_conteggio(self):
+        dm = DataManager()
+        g = {"data": QDate(2026, 5, 10), "tipo": config.TIPO_FERIE, "ore": 8.0}
+        aggiunte, _ = dm.importa_dati_busta(self._busta(2026, 5, 1.0, 1.0, [g]))
+        aggiunte_bis, _ = dm.importa_dati_busta(self._busta(2026, 5, 1.0, 1.0, [dict(g)]))
+        assert (aggiunte, aggiunte_bis) == (1, 0)
+        assert len(dm.storico_assenze) == 1
+
+    def test_avviso_se_residuo_mancante_o_periodo_ignoto(self):
+        dm = DataManager()
+        _, avvisi = dm.importa_dati_busta({"ferie": None, "par": None, "mese": None, "anno": None, "giornate": []})
+        assert any("Residuo AP non trovato" in a for a in avvisi)
+        assert any("mese/anno" in a for a in avvisi)
+
+    def test_periodo_residuo_persistito(self):
+        dm = DataManager()
+        dm.importa_dati_busta(self._busta(2026, 12, 40.0, 20.0))
+        dm2 = DataManager()
+        dm2._applica_payload(dm._crea_payload())
+        assert dm2.res_ap_periodo == (2026, 12)
+
+
+class TestSalvataggioSicuro:
+    """Il file esistente non va sovrascritto se non e' stato letto, e il backup e' uno per sessione."""
+
+    def _salva(self, dm):
+        return dm.salva("Mario", "1", "2018-01-01", True)
+
+    def test_salvataggio_bloccato_non_tocca_il_file(self):
+        with open(config.FILE_DATI, "w", encoding="utf-8") as f:
+            f.write("contenuto originale")
+        dm = DataManager()
+        dm.salvataggio_bloccato = "file non letto"
+        ok, err = self._salva(dm)
+        assert ok is False and err == "file non letto"
+        with open(config.FILE_DATI, encoding="utf-8") as f:
+            assert f.read() == "contenuto originale"
+
+    def test_carica_da_file_valido_sblocca(self, tmp_path):
+        dm = DataManager()
+        valido = tmp_path / "ok.json"
+        dm.salva_su_file(str(valido))
+        dm.salvataggio_bloccato = "x"
+        assert dm.carica_da_file(str(valido))[0] is True
+        assert dm.salvataggio_bloccato == ""
+
+    def test_backup_solo_al_primo_salvataggio(self):
+        import os
+        self._salva(DataManager())             # sessione precedente: crea il file dati
+
+        with open(config.FILE_DATI, encoding="utf-8") as f:
+            stato_iniziale = f.read()
+
+        dm = DataManager()                     # nuova sessione
+        dm.res_ap_ferie = 123.0
+        for _ in range(5):
+            assert self._salva(dm)[0] is True
+
+        with open(config.FILE_BACKUP, encoding="utf-8") as f:
+            assert f.read() == stato_iniziale  # il backup e' lo stato pre-sessione, non l'ultimo salvataggio
+        assert not os.path.exists(config.FILE_BACKUP + ".1")
+
+    @pytest.mark.skipif(not HAS_CRYPTOGRAPHY, reason="cryptography non installato")
+    def test_imposta_password_cifra_e_rimuove(self):
+        dm = DataManager()
+        dm.imposta_password("segreta")
+        assert self._salva(dm)[0] is True
+        assert EncryptionManager.is_encrypted(config.FILE_DATI) is True
+        dm.imposta_password("")
+        assert self._salva(dm)[0] is True
+        assert EncryptionManager.is_encrypted(config.FILE_DATI) is False
+
+    def test_data_assunzione_impostata_solo_da_file_o_utente(self):
+        dm = DataManager()
+        assert dm.data_assunzione_impostata is False
+        dm._applica_payload({"data_assunzione": "2018-01-01"})
+        assert dm.data_assunzione_impostata is True
+        dm.reset()
+        assert dm.data_assunzione_impostata is False
+
+
+class TestBonusAnzianitaCambioRegime:
+    """Il bonus anzianita' e' nelle FERIE fino al 31/12/2026 e nei PAR dal 01/01/2027."""
+
+    def test_confine_31_12_2026_e_01_01_2027(self):
+        ass = date(2010, 1, 1)  # oltre 10 anni in entrambe le date, sotto i 18
+        ferie_2026, par_2026 = CalcolatoreLogica.calcola_spettanze(ass, False, data_riferimento=date(2026, 12, 31))
+        ferie_2027, par_2027 = CalcolatoreLogica.calcola_spettanze(ass, False, data_riferimento=date(2027, 1, 1))
+        assert (ferie_2026, par_2026) == (160.0 + config.BONUS_ANZIANITA_10, 104.0)
+        assert (ferie_2027, par_2027) == (160.0, 104.0 + config.BONUS_ANZIANITA_10)
+
+    def test_confine_oltre_18_anni(self):
+        ass = date(2000, 1, 1)
+        assert CalcolatoreLogica.calcola_spettanze(ass, False, data_riferimento=date(2026, 12, 31)) == (200.0, 104.0)
+        assert CalcolatoreLogica.calcola_spettanze(ass, False, data_riferimento=date(2027, 1, 1)) == (160.0, 144.0)

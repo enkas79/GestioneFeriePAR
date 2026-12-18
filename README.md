@@ -7,11 +7,21 @@ Un'applicazione desktop professionale per la gestione, il calcolo e il monitorag
 * **Calendario Intelligente:** Analizza il testo delle email aziendali per riconoscere e isolare i giorni di chiusura collettiva (Cal), scorporando i festivi e i weekend in automatico.
 * **Calcolo Autonomo dei Saldi:** Applica logiche di scalamento (FIFO avanzato) scaricando i giorni prima dai Residui AP e poi dal Maturato corrente.
 * **Ferie/PAR Programmate Personali:** Permette di inserire assenze future personali, evidenziandole come programmate e scalando prima il Residuo AP, poi il maturato corrente solo se l'AP non basta.
+* **Cifratura opzionale:** da `File > Imposta password database...` il database si cifra con AES (Fernet, chiave PBKDF2). Se il file è cifrato o illeggibile all'avvio, il salvataggio resta disattivato finché non viene aperto: i dati esistenti non vengono mai sovrascritti con un database vuoto.
 * **Esportazione:** Permette di salvare lo storico in formato CSV e generare un report formattato in PDF.
-* **Aggiornamenti OTA:** Sistema integrato che avvisa l'utente se su GitHub è stata pubblicata una versione più recente del software.
+* **Aggiornamenti:** controllo in background su GitHub Releases; mostra versione e changelog e apre la pagina di download (nessuna installazione automatica).
+
+## Regole di calcolo
+* **Bonus anzianità** (+8 h oltre 10 anni, +40 h oltre 18): spetta nelle **Ferie fino al 31/12/2026** e nei **PAR dal 01/01/2027**.
+* **Residuo AP:** importando più buste vale quella con mese/anno più recente, qualunque sia l'ordine dei file.
+* **Data di assunzione:** il valore iniziale è provvisorio; il salvataggio resta sospeso finché non la imposti.
+
+## Sviluppo
+* Python 3.9+. Dipendenze dirette in `requirements.in`, lockfile in `requirements.txt` (`uv pip compile requirements.in --universal --python-version 3.9 -o requirements.txt`).
+* Test: `pip install -e .[dev]` poi `QT_QPA_PLATFORM=offscreen pytest` (PyQt6 reale, nessun mock). Lint: `ruff check .`
 
 ## 🛠️ Tecnologie Utilizzate
-* **Linguaggio:** Python 3.x
+* **Linguaggio:** Python 3.9+
 * **Interfaccia Grafica:** PyQt6
 * **Lettura PDF:** pypdf
 * **Architettura:** Object-Oriented Programming (OOP) con pattern Model-View (Separation of Concerns).
