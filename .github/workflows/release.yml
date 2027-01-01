@@ -11,30 +11,47 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  contents: read
 
 jobs:
   # ==========================================
-  # JOB 1: BUILD PER WINDOWS (Installer .exe)
+  # JOB 0: LETTURA VERSIONE
+  # ==========================================
+  version:
+    name: Leggi versione
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+    - name: Checkout del codice
+      uses: actions/checkout@v7
+
+    - name: Leggi e sanitizza version.txt
+      id: read
+      shell: bash
+      run: |
+        VERSION=$(tr -d '[:space:]' < version.txt)
+        if [ -z "$VERSION" ]; then
+          echo "::error::version.txt e' vuoto."
+          exit 1
+        fi
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  # ==========================================
+  # JOB 1: BUILD PER WINDOWS (Installer .exe + Portatile .zip)
   # ==========================================
   build-windows:
     name: Compila Installer Windows
+    needs: version
     runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
     - name: Checkout del codice
-      uses: actions/checkout@v4
-
-    - name: Leggi la versione da version.txt
-      shell: bash
-      run: |
-        VERSION=$(cat version.txt)
-        echo "VERSION=$VERSION" >> $GITHUB_ENV
+      uses: actions/checkout@v7
 
     - name: Prepara l'ambiente Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: '3.11'
 
@@ -47,9 +64,9 @@ jobs:
     - name: Creazione Cartella Eseguibile (PyInstaller)
       shell: bash
       run: |
-        ICON_ARGS=""
+        ICON_ARGS=()
         if [ -f "icon.ico" ]; then
-          ICON_ARGS="--icon=icon.ico --add-data icon.ico;."
+          ICON_ARGS=(--icon=icon.ico --add-data "icon.ico;.")
           echo "Trovata icon.ico: la includo nella build."
         else
           echo "Nessuna icona trovata: eseguo la build standard senza icona."
@@ -58,7 +75,7 @@ jobs:
         # Su Windows il separatore SOURCE;DEST va quotato: il ';' non quotato verrebbe
         # interpretato da bash come separatore di comandi.
         # AGGIUNTI I FLAG --hidden-import E --collect-all PER PIL E pypdf
-        pyinstaller --onedir --noconsole --name=GestioneFeriePAR $ICON_ARGS --add-data "version.txt;." --hidden-import=PIL --collect-all=PIL --collect-all=pypdf main.py
+        pyinstaller --onedir --noconsole --name=GestioneFeriePAR "${ICON_ARGS[@]}" --add-data "version.txt;." --hidden-import=PIL --collect-all=PIL --collect-all=pypdf main.py
 
     - name: Creazione script Inno Setup (.iss)
       run: |
@@ -102,34 +119,28 @@ jobs:
         Set-Content -Path "$portableRoot\portable.txt" -Value "La presenza di questo file attiva la modalita' portatile: dati, backup e log vengono salvati nella sottocartella ./data." -Encoding UTF8
         Compress-Archive -Path $portableRoot -DestinationPath "Output_Portable\GestioneFeriePAR_Portable_v${env:VERSION}_win64.zip" -Force
 
-    - name: Pubblica la Release su GitHub (Windows)
-      uses: softprops/action-gh-release@v2
+    - name: Carica artifact Windows
+      uses: actions/upload-artifact@v7
       with:
-        tag_name: v${{ env.VERSION }}
-        files: |
+        name: release-windows
+        path: |
           Output_Installer/GestioneFeriePAR_Setup_v${{ env.VERSION }}.exe
           Output_Portable/GestioneFeriePAR_Portable_v${{ env.VERSION }}_win64.zip
-        name: Gestione Ferie/PAR v${{ env.VERSION }}
-        body: "Aggiornamento rilasciato automaticamente tramite GitHub Actions."
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+        if-no-files-found: error
+        compression-level: 0
 
   # ==========================================
-  # JOB 2: BUILD PER LINUX (.deb)
+  # JOB 2: BUILD PER LINUX (.deb + Portatile .tar.gz)
   # ==========================================
   build-linux:
     name: Compila Pacchetto Linux
+    needs: version
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
     - name: Checkout del codice
-      uses: actions/checkout@v4
-
-    - name: Leggi la versione da version.txt
-      shell: bash
-      run: |
-        VERSION=$(cat version.txt)
-        echo "VERSION=$VERSION" >> $GITHUB_ENV
+      uses: actions/checkout@v7
 
     - name: Installazione dipendenze di sistema (Debian/Ubuntu)
       run: |
@@ -137,7 +148,7 @@ jobs:
         sudo apt-get install -y imagemagick dpkg-dev
 
     - name: Prepara l'ambiente Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: '3.11'
 
@@ -150,35 +161,34 @@ jobs:
     - name: Creazione Eseguibile Linux (PyInstaller)
       shell: bash
       run: |
-        ICON_ARGS=""
+        ICON_ARGS=()
         if [ -f "icon.ico" ]; then
           # Nota: Su Linux si usa i due punti ':' per separare i path in --add-data
-          ICON_ARGS="--icon=icon.ico --add-data icon.ico:."
+          ICON_ARGS=(--icon=icon.ico --add-data "icon.ico:.")
           echo "Trovata icon.ico: la includo nella build."
         else
           echo "Nessuna icona trovata: eseguo la build standard senza icona."
         fi
         # version.txt va impacchettato: config.py lo legge da _MEIPASS nell'eseguibile
         # AGGIUNTI I FLAG --hidden-import E --collect-all PER PIL E pypdf
-        pyinstaller --onedir --noconsole --name=GestioneFeriePAR $ICON_ARGS --add-data version.txt:. --hidden-import=PIL --collect-all=PIL --collect-all=pypdf main.py
+        pyinstaller --onedir --noconsole --name=GestioneFeriePAR "${ICON_ARGS[@]}" --add-data "version.txt:." --hidden-import=PIL --collect-all=PIL --collect-all=pypdf main.py
 
     - name: Impacchettamento nel formato Debian (.deb)
       shell: bash
       run: |
-        VERSION=${{ env.VERSION }}
         DEB_DIR="GestioneFeriePAR_v${VERSION}_amd64"
-        
+
         # 1. Crea la struttura delle cartelle standard di Linux
-        mkdir -p $DEB_DIR/DEBIAN
-        mkdir -p $DEB_DIR/opt/GestioneFeriePAR
-        mkdir -p $DEB_DIR/usr/share/applications
+        mkdir -p "$DEB_DIR/DEBIAN"
+        mkdir -p "$DEB_DIR/opt/GestioneFeriePAR"
+        mkdir -p "$DEB_DIR/usr/share/applications"
 
         # 2. Copia l'applicazione dentro /opt/
-        cp -r dist/GestioneFeriePAR/* $DEB_DIR/opt/GestioneFeriePAR/
-        chmod +x $DEB_DIR/opt/GestioneFeriePAR/GestioneFeriePAR
+        cp -r dist/GestioneFeriePAR/* "$DEB_DIR/opt/GestioneFeriePAR/"
+        chmod +x "$DEB_DIR/opt/GestioneFeriePAR/GestioneFeriePAR"
 
         # 3. Crea il file 'control' necessario al package manager APT/dpkg
-        cat <<EOF > $DEB_DIR/DEBIAN/control
+        cat <<EOF > "$DEB_DIR/DEBIAN/control"
         Package: gestione-ferie-par
         Version: ${VERSION}
         Section: utils
@@ -191,13 +201,13 @@ jobs:
         # 4. Gestione dinamica dell'icona per Linux
         ICON_LINE=""
         if [ -f "icon.ico" ]; then
-          mkdir -p $DEB_DIR/usr/share/icons/hicolor/256x256/apps
-          convert icon.ico[0] -resize 256x256 $DEB_DIR/usr/share/icons/hicolor/256x256/apps/gestione-ferie-par.png || true
+          mkdir -p "$DEB_DIR/usr/share/icons/hicolor/256x256/apps"
+          convert icon.ico[0] -resize 256x256 "$DEB_DIR/usr/share/icons/hicolor/256x256/apps/gestione-ferie-par.png" || true
           ICON_LINE="Icon=gestione-ferie-par"
         fi
 
         # 5. Crea il file .desktop per farlo comparire nel menu delle applicazioni
-        cat <<EOF > $DEB_DIR/usr/share/applications/gestione-ferie-par.desktop
+        cat <<EOF > "$DEB_DIR/usr/share/applications/gestione-ferie-par.desktop"
         [Desktop Entry]
         Version=${VERSION}
         Name=Gestione Ferie e PAR
@@ -210,12 +220,11 @@ jobs:
         EOF
 
         # 6. Compila finalmente il pacchetto .deb
-        dpkg-deb --build $DEB_DIR
+        dpkg-deb --build --root-owner-group "$DEB_DIR"
 
     - name: Creazione Archivio Portatile Linux (.tar.gz)
       shell: bash
       run: |
-        VERSION=${{ env.VERSION }}
         PORTABLE_DIR="GestioneFeriePAR_Portable_v${VERSION}_linux_amd64"
         mkdir -p "portable_stage/${PORTABLE_DIR}/data"
         cp -r dist/GestioneFeriePAR/* "portable_stage/${PORTABLE_DIR}/"
@@ -225,13 +234,46 @@ jobs:
         EOF
         tar -czf "${PORTABLE_DIR}.tar.gz" -C portable_stage "${PORTABLE_DIR}"
 
-    - name: Pubblica la Release su GitHub (Linux)
-      uses: softprops/action-gh-release@v2
+    - name: Carica artifact Linux
+      uses: actions/upload-artifact@v7
       with:
-        tag_name: v${{ env.VERSION }}
-        files: |
+        name: release-linux
+        path: |
           GestioneFeriePAR_v${{ env.VERSION }}_amd64.deb
           GestioneFeriePAR_Portable_v${{ env.VERSION }}_linux_amd64.tar.gz
+        if-no-files-found: error
+        compression-level: 0
+
+  # ==========================================
+  # JOB 3: PUBBLICAZIONE UNICA DELLA RELEASE
+  # ==========================================
+  release:
+    name: Pubblica Release su GitHub
+    needs: [version, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+    - name: Scarica artifact
+      uses: actions/download-artifact@v8
+      with:
+        pattern: release-*
+        path: release_assets
+        merge-multiple: true
+
+    - name: Pubblica la Release su GitHub
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: v${{ env.VERSION }}
         name: Gestione Ferie/PAR v${{ env.VERSION }}
+        body: "Aggiornamento rilasciato automaticamente tramite GitHub Actions."
+        fail_on_unmatched_files: true
+        files: |
+          release_assets/GestioneFeriePAR_Setup_v${{ env.VERSION }}.exe
+          release_assets/GestioneFeriePAR_Portable_v${{ env.VERSION }}_win64.zip
+          release_assets/GestioneFeriePAR_v${{ env.VERSION }}_amd64.deb
+          release_assets/GestioneFeriePAR_Portable_v${{ env.VERSION }}_linux_amd64.tar.gz
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
